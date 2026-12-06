@@ -17,9 +17,10 @@
   "engineering-bench": 45,
   "modalities": 76,
   "parity": 105,
-  "rules": 231,
+  "rules": 235,
   "session-lifecycle": 19,
   "session-projects": 55,
   "timeout": 31,
-  "tui-editor": 624
+  "tui-editor": 628,
+  "verifier": 83
 }

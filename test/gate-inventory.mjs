@@ -13,7 +13,7 @@ const inventoryPath = path.join(here, 'gate-inventory.json')
 export const SUITE_GATES = Object.freeze([
   'preflight', 'selfcheck', 'client-render', 'css-tokens', 'runtime-resolve', 'config-hot',
   'host-parity', 'session-projects', 'session-lifecycle', 'timeout', 'rules', 'context-guard',
-  'modalities', 'turn-verdict', 'text-integrity', 'delivery', 'reliability', 'engineering-bench',
+  'modalities', 'turn-verdict', 'text-integrity', 'delivery', 'verifier', 'reliability', 'engineering-bench',
   'parity', 'tui-editor', 'brand-pi-runtime', 'restart-lib', 'github-sync', 'version',
 ])
 

@@ -38,6 +38,11 @@ export const EXTENSION_FILES = [
   ['verification', 'superpi-verification.mjs'],
   ['review', 'superpi-review.mjs'],
   ['delivery', 'superpi-delivery.ts'],
+  // verifier 模块必须排在 verifier 扩展**之前**：扩展在顶层就 import 它，
+  // 顺序颠倒会重演 0.15.3 的「resetMeterMemo is not a function」——
+  // 那时是模块还没落盘，扩展先被加载。
+  ['verifier-module', 'superpi-verifier.mjs'],
+  ['verifier', 'superpi-verifier.ts'],
   ['session-controls-protocol', 'superpi-session-controls.mjs'],
   ['session-controls', SESSION_CONTROL_FILE],
 ].map(([label, name]) => ({ label, name, source: 'extensions/' + name }))

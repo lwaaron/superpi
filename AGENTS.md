@@ -36,6 +36,7 @@ DSH（DeepSeek Runtime）插件：把 pi 编码 agent 装进 DSH 的侧栏面板
 | `extensions/superpi-turn-recovery.ts` | `turn_end` 根据失败回复自身的工具调用和执行结果决定是否移出请求投影，会话树保留原记录。无待处理输入时，`agent_before_settle` 为输出异常和明确未被 Pi 识别的断流最多补充续跑一次。续跑从已完成的工具结果继续，并遵守重试设置。TUI 和 RPC 共用。 |
 | `extensions/superpi-ask-user.ts` | Agent 需要关键信息或决定时，通过原生 `ask_user` 工具等待用户。`select` 和 `input` 在 TUI 与 RPC 共用，可选项和自由输入都回原回合。关闭、超时、停止和非交互模式都有明确结果。 |
 | `extensions/superpi-delivery.ts` | `verify`、`review_changes` 和 `task_progress` 共用 Pi 的工具链与会话分支。正常提前收尾时，已有验收项的新证据可推动同一活动继续，同一项重复验收只算一次。修订同一目标的验收计划时，按条件一对一复用证据，保留前先核对当前源码。重跑编号验收前保存该项的待验收状态。工作区命令成功且源码内容和文件版本均一致后写入新证据。编号变异验收由任务声明替换与诊断，原始快照通过且变异快照报告预期诊断后，还要核对工作区与受测快照的指纹。`finishWhenVerified` 由任务声明，证据齐备后在 Pi 收尾边界重验，持久化任务完成记录和双端可见的回执。`/superpi-task` 查看当前分支的验收记录。 |
+| `extensions/superpi-verifier.mjs` + `.ts` | **语义判定的唯一模型层 + 工具面**（0.62.0，论文 LLM-as-a-Verifier / arXiv 2607.05391）。三层：①**期望打分**——对评分 token 的 logprob 分布求数学期望得连续分数（实测 `2:0.819 / 3:0.180` → **2.18**，单点 argmax 给不出）；②**准则分解**——`DEFAULT_CRITERIA` 四条独立可判准则，与 `verified-delivery` skill 判据对齐；③**重复评估**——方差本身是信息（sd 大 = 该准则本身模糊，加采样只会更贵）。**退化是一等态**：峰值 ≥ `DEGENERATE_PEAK`(0.99) 时期望 ≡ argmax，标 `point` 证据且**不计入 `proven`**。工具 `judge_delivery` 注册到 pi，命令 `/superpi-verifier` 报当前模型可用性。**自建一次独立请求**（`ctx.modelRegistry.getApiKeyAndHeaders()` 取一次性凭据）而不是复用主链路流——`AssistantMessage` 不带 logprobs，改它就是污染上游契约。失败一律返回 `{ok:false}`，绝不编分数、绝不影响主对话。详见 **§5.0.4** 的四条实测事实。门禁 `test/verifier.mjs`。 |
 | `extensions/superpi-verification.mjs` | Git 普通文件快照、源码指纹、命令运行期的文件版本校验、精确变异和 Shell 截止时间。文件版本包含设备、文件标识和状态时间，与持久化的源码指纹分开使用。编号验收使用文件系统通知捕获短暂出现的工作区路径，沿用 Git 的跟踪和忽略规则。观察明确失败时保留命令结果与待验收状态。带对照的变异验证从同一次采集建立两个独立副本，使用 Shell 原始记录匹配诊断。 |
 | `extensions/superpi-review.mjs` | 正确性和测试覆盖使用同一 Git 快照，在独立的 Pi 上下文中并行审查。源码齐备且符合字节预算时，首轮提供当前源码及差异或精确基准，无需先查文件。显式范围由 Git 路径匹配，缺少相关源码时使用按需查阅。持续输出重开空闲窗口，整次评审遵循总时限。可识别的断流可从已读源码恢复一次，沿用原时限、请求预算和会话重试设置。暂时性上游错误沿用 Pi 的分类和退避设置，失败的一路保留原输入和已读源码并补发一次。审查输出截断后保留原证据并单独补交一次报告。完整快照的报告存在待查项时，续审在预算允许下同送源码与待查项。Pi 保存已读范围和已提交报告，基准、源码、有效范围、验收目标与模型相同时复用。阻塞意见引用当前源码原文，同一快照中未解决的阻塞项和覆盖缺口随续审保留，逐项给出理由与可核对的引文后关闭。当前用户请求对同一份证据最多发起两轮。完整且无阻塞项的结果用于交付验收。模型请求边界记录计数，超时保留已知失败类型。 |
 | `src/runtime-extensions.mjs` | 共享扩展清单及幂等同步。面板启动和 TUI 安装器同步同一套文件，Pi 按官方路径加载。 |
@@ -451,6 +452,49 @@ return sections ? { role: "system", content: "", sections } : undefined
 - **禁止在 `index.js` 或 `src/*.mjs` 里静态 import `@deepseek-ai/*`。** 会让插件 fiber 永久 pending、DSH 启动卡死。`@deepseek-ai/schemastery` 是唯一例外，且必须动态 `import()` + 兜底。
 - **禁止手工往 `node_modules` 塞副本，禁止在 profile 里用 `npm install`。** 安装只走 `install-plugin.ps1` 或 `pnpm add file:`。
 - **禁止在本会话里跑 `tools/restart-dsh.ps1`。** 它会关掉你正在用的 DSH 窗口，把你自己一起杀掉。交给用户手动执行。
+
+### 5.0.4 验证器（0.62.0）与 logprobs 的真实边界 —— 别凭结论记，记实测
+
+`extensions/superpi-verifier.mjs` + `.ts` 实现了论文 **LLM-as-a-Verifier**（arXiv 2607.05391）的三层：
+期望打分 / 准则分解 / 重复评估。工具名 `judge_delivery`，命令 `/superpi-verifier`。
+它只做**语义判定**，绝不替代 `verify` 的机械证据（命令、退出码、输出）。
+
+**必须记住的四条实测事实，否则会重复踩：**
+
+1. **`pi-ai` 主链路不透出 logprobs。** `openai-completions` / `anthropic-messages` /
+   `openai-responses` 都没有该字段，`AssistantMessage` 类型也不带。只有 `llama-cpp-classify` 有；
+   而 `classify()` 只认 4 个 classifier provider，**不含** DeepSeek / Anthropic / OpenAI 主聊天 API。
+   → 所以验证器**自建一次独立请求**（`ctx.modelRegistry.getApiKeyAndHeaders()` 取一次性凭据），
+   不走主链路流。那三条路都试过，只有这条不污染协议层、失败也不影响主对话。
+
+2. **推理模型的概率可能挂在 `logprobs.reasoning_content`，不是 `logprobs.content`。**
+   只认 `content` 会把「支持」误判成「不支持」——那比漏判更糟，会让人放弃一个可用能力。
+   `logprobFields()` 枚举所有 token 数组字段，就是为了这个。
+
+3. **`logprobs` 常常干脆不存在（`undefined`），此时 `content` 仍有正常输出。**
+   实测同一端点、同一 key：早期能拿到完整分布（`2:0.819 / 3:0.180` → 期望 **2.18**，
+   落在两个整数之间，这正是论文要的连续信号）；数小时后再测，**9 次连续请求全部
+   `logprobs=undefined`**，而 `content` 正常返回单个数字。这是**中转端点行为变化**，不是参数问题
+   （已隔离 max_tokens / prompt 长度 / top_logprobs 三个变量，全部无效）。
+   → **不要为了「让它有分布」去改参数猜**，也不要因此把验证器判成坏掉。
+   正确行为是它现在做的：报 `unscored` + 明确写出原因，绝不给假分数。
+
+4. **退化必须是显式一等态。** 峰值 ≥ 0.99（`DEGENERATE_PEAK`）时，期望值在数值上等于 argmax，
+   不携带细粒度信息。这类结果标记为 `point` 证据，**不计入 `proven`**。
+   实测退化样本集中在 0.9919~1.0000，非退化最低到 0.8193 —— 阈值取 0.99 落在两簇之间且偏保守。
+
+**判定纪律（与 `docs/anti-product-patterns.md` 对齐）：**
+- 一条准则明确未满足 → 整体不得判 satisfied，无论别的准则多高分。
+- 只有「强证据 + 满足」的准则算 `proven`；`point` 级证据再多也拼不成 `proven`。
+- 拿不到任何评估 → `unscored`，绝不默认通过。
+- `summarize([])` 与非空返回**必须结构同构**（含 `verified` 字段）。早先这里漏了 `verified`，
+  导致「没有判定」和「判定为未验证」在 `if` 里行为相同而无法区分。
+
+**门禁**：`test/verifier.mjs`（83 checks，已进 `npm test`）。它是**离线**的，
+fixture 用实测抓下的真实返回体形状。变异自验已做：删退化判定 / 让退化算 proven /
+丢掉失败样本计数 / 让高分盖过未满足 / 只认 `content` 字段 / 空摘要漏 `verified`，
+六类变异全部被杀（其中「只认 content」原本是**崩溃式**失败，已改为逐条断言失败，
+因为崩溃会盖住「哪条断言错了」）。
 
 ## 6. 上游已知缺陷（只记录，不修）
 

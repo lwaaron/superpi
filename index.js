@@ -83,7 +83,7 @@ const API_PREFIX = '/api/' + PLUGIN_ID
 const MAX_SESSIONS = 8
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 /** GET /contract 里 version 字段的取值：本插件对外的契约版本，与 package.json 解耦。 */
-const CONTRACT_VERSION = '0.61.0'
+const CONTRACT_VERSION = '0.62.0'
 /** 历史会话列表的条数窗口（与 src/session-store.mjs 的 DEFAULT_LIMIT/MAX_LIMIT 一致）。 */
 const HISTORY_DEFAULT_LIMIT = 20
 const HISTORY_MAX_LIMIT = 200
@@ -211,6 +211,10 @@ const SELF_FILES = [
   { rel: 'extensions/superpi-verification.mjs', runtime: false },
   { rel: 'extensions/superpi-review.mjs', runtime: false },
   { rel: 'extensions/superpi-delivery.ts', runtime: false },
+  // 验证器（LLM-as-a-Verifier）：模型层与扩展都只活在 pi 进程里，
+  // host 不 import 任何一个 —— 所以改完只需重装扩展 + 重启 pi 会话。
+  { rel: 'extensions/superpi-verifier.mjs', runtime: false },
+  { rel: 'extensions/superpi-verifier.ts', runtime: false },
   { rel: 'extensions/superpi-editor.ts', runtime: false },
   { rel: 'extensions/superpi-session-controls.mjs', runtime: true },
   { rel: 'extensions/superpi-session-controls.ts', runtime: false },
