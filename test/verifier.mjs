@@ -11,8 +11,8 @@
  */
 import {
   extractScoreDistribution, expectationOf, verdictOf, aggregateRepeats,
-  judgeCriterion, summarize, renderSummary, validateCriteria, logprobFields,
-  DEFAULT_CRITERIA, DEGENERATE_PEAK, UNSTABLE_SD,
+  judgeCriterion, summarize, renderSummary, validateCriteria, logprobFields, digitOf,
+  DEFAULT_CRITERIA, DEGENERATE_PEAK, UNSTABLE_SD, SATISFIED_AT, UNSATISFIED_AT,
   VERDICT_SATISFIED, VERDICT_UNSATISFIED, VERDICT_PARTIAL, VERDICT_UNSCORED,
   EVIDENCE_GRADED, EVIDENCE_POINT, EVIDENCE_NONE,
 } from '../extensions/superpi-verifier.mjs'
@@ -89,6 +89,39 @@ const twoDigit = { content: [{ token: '10', logprob: -0.1,
   top_logprobs: [{ token: '10', logprob: -0.1 }, { token: '9', logprob: -3 }] }] }
 check('"10" 不是 0-9 评分', extractScoreDistribution(body(twoDigit)), undefined)
 
+// ── 2b. 评分 token 的解析：digitOf ────────────────────────────────
+// 提示词约定以 `SCORE=<digit>` 收尾，解析必须认这个格式，
+// 否则新提示词下永远抽不到分数（实测踩过：content 是 "9" 却报「无分布」）。
+check('纯数字 7', digitOf('7'), 7)
+check('带空格 " 7"', digitOf(' 7'), 7)
+check('SCORE=7', digitOf('SCORE=7'), 7)
+check('score=7 小写', digitOf('score=7'), 7)
+check('冒号前缀 :7', digitOf(':7'), 7)
+check('中文冒号 ：7', digitOf('：7'), 7)
+check('SCORE=7 带尾空格', digitOf('SCORE=7 '), 7)
+check('两位数 10 不认', digitOf('10'), undefined)
+check('SCORE=10 越界不认（绝不截断成 1 或 0）', digitOf('SCORE=10'), undefined)
+check('SCORE=99 越界不认', digitOf('SCORE=99'), undefined)
+check('锚点说明里的 0 不认', digitOf('0 = the criterion is contradicted'), undefined)
+check('普通文字不认', digitOf('nine'), undefined)
+check('空串不认', digitOf(''), undefined)
+check('null 不认', digitOf(null), undefined)
+check('SCORE= 后无数字不认', digitOf('SCORE='), undefined)
+
+// 抽取端到端：SCORE= 形态必须能取到
+const scoredBody = {
+  content: [
+    { token: 'The', logprob: -0.2, top_logprobs: [{ token: 'The', logprob: -0.2 }, { token: 'This', logprob: -2 }] },
+    { token: 'SCORE=7', logprob: -0.01, top_logprobs: [
+      { token: 'SCORE=7', logprob: -0.01 }, { token: 'SCORE=6', logprob: -4.6 }, { token: 'SCORE=8', logprob: -5.2 },
+    ] },
+  ],
+}
+const scoredExtract = extractScoreDistribution(body(scoredBody))
+truthy('SCORE= 形态能抽到', scoredExtract)
+check('抽到 7', scoredExtract?.token, 'SCORE=7')
+check('候选是 7/6/8', scoredExtract?.distribution.map(d => d.digit).sort((a, b) => a - b), [6, 7, 8])
+
 // ── 3. 期望打分 ────────────────────────────────────────────────────
 // 断言一律走可选链并显式判空：门禁自己不许因为被测函数返回 undefined 就崩掉。
 // 崩掉虽然也红，但会盖住「到底是哪条断言失败」，让人分不清是代码错了还是测试错了。
@@ -115,13 +148,18 @@ check('全零 → undefined', expectationOf([{ digit: 2, p: 0 }, { digit: 3, p: 
 check('负数概率不崩', expectationOf([{ digit: 2, p: -1 }, { digit: 3, p: 2 }])?.argmax, 3)
 
 // ── 4. 三态判定 ────────────────────────────────────────────────────
+// 阈值由实测校准得出（见模型层注释里的三档分布），不是刻度比例。
+// 断言点取「分离带两侧」，确保换阈值时这条门禁会立刻提醒重新校准。
 check('8 satisfied', verdictOf(8), VERDICT_SATISFIED)
-check('2 unsatisfied', verdictOf(2), VERDICT_UNSATISFIED)
-check('5 partial', verdictOf(5), VERDICT_PARTIAL)
+check('3 satisfied（实测应高最低分）', verdictOf(3), VERDICT_SATISFIED)
+check('0 unsatisfied', verdictOf(0), VERDICT_UNSATISFIED)
+check('1 unsatisfied（实测应中最高分）', verdictOf(1), VERDICT_UNSATISFIED)
+check('2 partial（分离带内）', verdictOf(2), VERDICT_PARTIAL)
 check('undefined unscored', verdictOf(undefined), VERDICT_UNSCORED)
 check('NaN unscored', verdictOf(NaN), VERDICT_UNSCORED)
-check('边界 6.3 satisfied', verdictOf(6.3), VERDICT_SATISFIED)
-check('边界 3.5 unsatisfied', verdictOf(3.5), VERDICT_UNSATISFIED)
+check('边界 SATISFIED_AT 本身算 satisfied', verdictOf(SATISFIED_AT), VERDICT_SATISFIED)
+check('边界 UNSATISFIED_AT 本身算 unsatisfied', verdictOf(UNSATISFIED_AT), VERDICT_UNSATISFIED)
+check('SATISFIED_AT 高于 UNSATISFIED_AT', SATISFIED_AT > UNSATISFIED_AT, true)
 
 // ── 5. 重复评估：方差是信息 ────────────────────────────────────────
 const stable = aggregateRepeats([
@@ -157,6 +195,33 @@ const mixed = aggregateRepeats([
 check('2 条有效', mixed.valid, 2)
 check('2 条无效被计数', mixed.invalid, 2)
 
+// 中位数口径：评分是序数，算术平均会被单次离群拉偏。
+// 实测依据：同一材料同一准则出现过 5/9/5/9 这样的漂移，算术平均 7、中位数 5。
+// 5 更接近众数，也更抗离群 —— 这是选序数中心而不是均值的理由。
+const skew = aggregateRepeats([
+  { expectation: 5, peak: 0.9, degenerate: false },
+  { expectation: 9, peak: 0.9, degenerate: false },
+  { expectation: 5, peak: 0.9, degenerate: false },
+  { expectation: 9, peak: 0.9, degenerate: false },
+])
+check('中位数抗离群（5/9/5/9 → 5）', skew.median, 5)
+check('median 同时暴露在 mean 字段', skew.mean, 5)
+truthy('标准差如实反映漂移', skew.sd > 1)
+check('漂移大 → 只能算 point', skew.strength, EVIDENCE_POINT)
+
+const odd = aggregateRepeats([
+  { expectation: 3, peak: 0.9, degenerate: false },
+  { expectation: 7, peak: 0.9, degenerate: false },
+  { expectation: 5, peak: 0.9, degenerate: false },
+])
+check('奇数个取正中', odd.median, 5)
+
+const even = aggregateRepeats([
+  { expectation: 4, peak: 0.9, degenerate: false },
+  { expectation: 6, peak: 0.9, degenerate: false },
+])
+check('偶数个取低中位数（4/6 → 4，保守）', even.median, 4)
+
 // ── 6. 单条准则：满分但退化，不许算 proven ────────────────────────
 const strongCriteria = judgeCriterion({ name: 'c', text: 't' }, [
   { expectation: 8.2, peak: 0.8, degenerate: false },
@@ -174,8 +239,9 @@ check('但判定仍 satisfied', fullButDegenerate.verdict, VERDICT_SATISFIED)
 check('证据只有 point', fullButDegenerate.strength, EVIDENCE_POINT)
 
 const weak = judgeCriterion({ name: 'c', text: 't' }, [
-  { expectation: 2, peak: 0.8, degenerate: false },
-  { expectation: 2.2, peak: 0.8, degenerate: false },
+  // 校准后 UNSATISFIED_AT = 1.0；这里取实测「应低」档的真实分值（全 0）。
+  { expectation: 0, peak: 0.8, degenerate: false },
+  { expectation: 0.4, peak: 0.8, degenerate: false },
 ])
 check('不满足', weak.verdict, VERDICT_UNSATISFIED)
 falsy('不满足不 proven', weak.proven)

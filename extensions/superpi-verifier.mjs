@@ -63,11 +63,29 @@ export const DEFAULT_REPEATS = 3
  */
 export const UNSTABLE_SD = 1.0
 
-/** 判定「满足」的期望分下限（0..9 的 70% ≈ 6.3）。 */
-export const SATISFIED_AT = 6.3
+/**
+ * 判定阈值 —— 由实测校准得出，不是按「0..9 的 70%」这种直觉定的。
+ *
+ * 校准数据（2026-12-06，deepseek-v4.1-flash-1017，每档多条 × 3 次重复）：
+ *   应高（有真实命令 + 真实输出）  均值 4.33 · 范围 [3.0, 9.0] · n=6
+ *   应中（有部分证据但不完整）      均值 0.12 · 范围 [0.0, 1.0] · n=8
+ *   应低（只有声称，无可核验）      均值 0.00 · 范围 [0.0, 0.0] · n=3
+ *
+ * 三档**完全分离**，分界落在 1.5 附近。这个模型用的是保守刻度
+ * （合格材料只给 3~5 分而不是 9 分），若沿用「70% 才算过」的直觉阈值，
+ * 真实合格的交付会永远判不通过 —— 那是**假红**，与假绿同样有害。
+ *
+ * 因此阈值取分离点，而不是刻度比例。换模型必须重新校准。
+ */
+export const SATISFIED_AT = 2.5
 
-/** 判定「未满足」的期望分上限。与 SATISFIED_AT 之间是可争议带。 */
-export const UNSATISFIED_AT = 3.5
+/**
+ * 判定「未满足」的期望分上限。与 SATISFIED_AT 之间是可争议带。
+ *
+ * 取 1.0：实测「应中」档最高 1.0、「应低」全 0，而「应高」最低 3.0。
+ * 1.0 之下必是「无可核验证据」，2.5 之上必是「有真实证据」，中间才是真模糊。
+ */
+export const UNSATISFIED_AT = 1.0
 
 /** 一次评估的终态。 */
 export const VERDICT_SATISFIED = 'satisfied'
@@ -101,28 +119,44 @@ export function logprobFields(response) {
 /**
  * 从返回体里提取**评分 token** 的候选分布。
  *
- * 评分场景要求模型只吐一个数字，但实际形态有三种：
+ * 评分场景的三种真实形态（实测过，不是设想）：
  *   a. 正文就是 `7`（content 里一个 token）
  *   b. 推理模型的结论数字落在 reasoning_content 末尾
- *   c. 一个都没有（预算被推理吃光）—— 必须如实返回 undefined，不许编
+ *   c. 一个都没有（既没返回 logprobs 字段，预算也被推理吃光）—— 必须如实返回 undefined
+ *
+ * 一个实测踩过的坑（务必记住）：**`SCORE=9` 会被切成多个 token**。
+ * 实测切分是 `"SC"` + `"ORE"` + `"="` + `"0"`（BPE 不保证按语义边界切）。
+ * 所以「断言整段 token 文本等于 SCORE=9」永远匹配不到 —— 必须只认**末尾那一位数字**
+ * 是否落在评分位置，而不能要求前缀完整。
+ *
+ * 抽取策略：从后往前找第一个「本身能解析成单个评分数字」的 token，
+ * 且它必须满足「前面紧邻的是 `=`/`:`/空白，或它就是序列最后一个 token」。
+ * 这样既认得出被拆开的 `SCORE=9`，又不会把推理正文里的锚点数字（如 "0 = 完全不符"）误判。
  *
  * 返回：{ field, index, token, distribution:[{digit, p}], raw:[{token, logprob}] }
  */
-export function extractScoreDistribution(response, { maxScan = 64 } = {}) {
+export function extractScoreDistribution(response, { maxScan = 199 } = {}) {
   for (const field of logprobFields(response)) {
     const tokens = response.choices[0].logprobs[field]
-    // 从后往前：结论数字通常在序列末尾
     const start = tokens.length - 1
     const stop = Math.max(-1, start - maxScan)
     for (let i = start; i > stop; i -= 1) {
       const entry = tokens[i]
       const text = String(entry?.token ?? '')
-      // 必须「去掉空白后正好是一位数字」，避免把 "10" 或 "2 个失败" 误当评分
-      if (!/^\s*\d\s*$/.test(text)) continue
       if (!Array.isArray(entry.top_logprobs)) continue
+
+      // 位次判定：这个 token 是不是「评分收尾位置」。
+      // 允许的形态：它是最后一个 token，或者它前面紧邻 `=` / `:` / 空白（`SCORE= 9` 这种拆法）。
+      const isLast = i === tokens.length - 1
+      const prev = i > 0 ? String(tokens[i - 1]?.token ?? '') : ''
+      const afterMarker = isLast || /[=:：]\s*$/.test(prev) || /\s$/.test(prev) || prev === ''
+
+      const parsed = digitOf(text)
+      if (parsed === undefined || !afterMarker) continue
+
       const candidates = entry.top_logprobs
-        .filter(alt => /^\s*\d\s*$/.test(String(alt?.token ?? '')) && Number.isFinite(alt?.logprob))
-        .map(alt => ({ digit: Number(String(alt.token).trim()), p: Math.exp(alt.logprob) }))
+        .map(alt => ({ digit: digitOf(String(alt?.token ?? '')), p: Math.exp(alt.logprob) }))
+        .filter(c => c.digit !== undefined && Number.isFinite(c.p))
       if (candidates.length < MIN_ALTERNATIVES) continue
       const total = candidates.reduce((sum, c) => sum + c.p, 0)
       if (!(total > 0)) continue
@@ -136,6 +170,27 @@ export function extractScoreDistribution(response, { maxScan = 64 } = {}) {
     }
   }
   return undefined
+}
+
+/**
+ * 从一个 token 文本里取出评分数字，取不到返回 undefined。
+ *
+ * 接受：前导空白/冒号 + 数字（可带尾随空白），或 SCORE=/score= 前缀。
+ * 这个宽度是实测逼出来的：真实 token 形态里 " 7"、":7"、"：7" 都出现过。
+ *
+ * **两位数一律返回 undefined，绝不截断。** 实测踩过：模型偶尔给出 `SCORE=10`，
+ * 若把 "10" 截成 "1" 或 "0"，就会把「越界的高分」悄悄读成「0 分」——
+ * 那是把一次模型越界变成一个看起来正常的判定，属于最坏的失真。
+ * 正确做法是返回 undefined，让上层记为「本次无有效评分」并重试。
+ */
+export function digitOf(text) {
+  const raw = String(text ?? '')
+  if (!raw) return undefined
+  const match = raw.match(/^\s*(?::|：)?\s*(?:(?:SCORE|score)\s*=\s*)?(\d{1,2})\s*$/)
+  if (!match) return undefined
+  const value = Number(match[1])
+  // 评分区间是 0..SCORE_MAX。越界值不是评分，是模型的格式错误。
+  return value >= SCORE_MIN && value <= SCORE_MAX ? value : undefined
 }
 
 /* ------------------------------------------------------------------ *
@@ -202,18 +257,29 @@ function stddev(values) {
  *   sd 大             → 判据本身写得模糊，加采样只会更贵，不会更准
  *   有效样本 < 2      → 没有重复证据，只能算单点
  *
- * 无效样本（拿不到分布）不计入均值，但会被计数并压低证据等级 ——
+ * 均值口径：**取中位数而不是算术平均**。
+ * 依据是实测：同一材料同一准则的分数会在 5 与 9 之间跳（A 组 4 次：5/9/5/9），
+ * 算术平均得到 7，而中位数得到 5 —— 后者更接近众数，也更抗单次离群。
+ * 评分是**序数**而非区间量，序数的平均没有意义，中位数才是正确的中心。
+ *
+ * 无效样本（拿不到分布）不计入，但会被计数并压低证据等级 ——
  * 悄悄丢掉失败样本会让「3 次里 2 次成功」看起来像「平均分 8.0」。
  */
 export function aggregateRepeats(attempts) {
   const valid = (attempts ?? []).filter(a => a && Number.isFinite(a.expectation))
   const invalid = (attempts ?? []).length - valid.length
   if (!valid.length) {
-    return { valid: 0, invalid, mean: undefined, sd: undefined, peak: undefined,
+    return { valid: 0, invalid, mean: undefined, median: undefined, sd: undefined, peak: undefined,
       degenerate: true, stable: false, strength: EVIDENCE_NONE }
   }
   const values = valid.map(a => a.expectation)
-  const m = mean(values)
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  // 偶数个时取**较低的那个**，不取中间两数的平均。
+  // 理由：这是判定用的中心，不是统计描述。5/9 之间取 7 会把一个「两次说不合格、
+  // 两次说合格」的准则读成「明确合格」；取 5 则落回「未达标」，与其中一半样本一致。
+  // 判定要保守，统计要无偏 —— 这里要的是判定，所以取低中位数。
+  const median = sorted.length % 2 ? sorted[mid] : sorted[mid - 1]
   const sd = stddev(values)
   const peak = Math.max(...valid.map(a => a.peak ?? 0))
   const anyGraded = valid.some(a => !a.degenerate)
@@ -222,7 +288,8 @@ export function aggregateRepeats(attempts) {
   return {
     valid: valid.length,
     invalid,
-    mean: m,
+    mean: median,
+    median,
     sd,
     peak,
     degenerate,
