@@ -77,6 +77,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 # ── 1. pack ────────────────────────────────────────────────
 Step 'npm pack'
 Push-Location $pluginRoot
+# 只在本地暂存安装，装完即弃；先把上一轮的 tarball 清掉，避免仓库根累积历史版本包。
 Get-ChildItem -Path $pluginRoot -Filter '*.tgz' | Remove-Item -Force
 $packRaw = npm pack --json 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { Pop-Location; Fail "npm pack failed: $packRaw" }
@@ -333,6 +334,9 @@ Write-Output "rollback = $rollback"
 
 # ── 收尾 ──────────────────────────────────────────────────
 Remove-StageDir
+# tarball 已复制进 profile 并装完，仓库根这份是纯中间产物 —— 删掉，否则每次安装都留一个
+# 与当前版本无关的包在根目录（历史 26 个 tgz 就是这么攒出来的）。
+Remove-Item -LiteralPath $tgzPath -Force -ErrorAction SilentlyContinue
 
 Step 'done'
 Write-Output "SuperPi is now installed in profile '$Profile'."

@@ -84,6 +84,10 @@ try {
   $pkg = Get-Content -LiteralPath (Join-Path $PluginRoot 'package.json') -Raw | ConvertFrom-Json
   $version = $pkg.version
   $tgz = Join-Path $PluginRoot ('superpi-' + $version + '.tgz')
+  # 清掉旧版本 tarball，避免每升一版就在仓库根留一个孤儿包（规则同 start-standalone.ps1）。
+  Get-ChildItem -LiteralPath $PluginRoot -Filter 'superpi-*.tgz' |
+    Where-Object { $_.Name -ne ('superpi-' + $version + '.tgz') } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
   if (-not (Test-Path -LiteralPath $tgz)) {
     Step "packing superpi $version"
     if (-not $env:HTTPS_PROXY) { $env:HTTPS_PROXY = 'http://127.0.0.1:10808' }

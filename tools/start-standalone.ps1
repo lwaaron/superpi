@@ -198,6 +198,12 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $pkg = Get-Content -LiteralPath (Join-Path $PluginRoot 'package.json') -Raw | ConvertFrom-Json
 $version = $pkg.version
 $tgz = Join-Path $PluginRoot ('superpi-' + $version + '.tgz')
+# 清掉旧版本的 tarball：npm pack 按版本号命名，只清本版本不会累积历史包。
+# 四处打包点（本文件 / standalone-verify / install-plugin / verify-packed）统一这条规则，
+# 否则每升一个版本就在仓库根留一个孤儿 tgz，越攒越多。
+Get-ChildItem -LiteralPath $PluginRoot -Filter 'superpi-*.tgz' |
+  Where-Object { $_.Name -ne ('superpi-' + $version + '.tgz') } |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 $installedIndex = Join-Path $ProfileDir ('node_modules\superpi\index.js')
 $installedVersionFile = Join-Path $ProfileDir 'node_modules\superpi\package.json'
 

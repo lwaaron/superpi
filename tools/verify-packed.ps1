@@ -40,6 +40,9 @@ if ($Keep -ne "keep") {
   Set-Location $root
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   Write-Output "temp removed: $tmp"
+  # tarball 只用于这次「打包→装机→跑通」的验证，验完即弃（与 temp 同生命周期）。
+  Remove-Item -LiteralPath $tgz -Force -ErrorAction SilentlyContinue
+  Write-Output "tarball removed: $tgz"
 } else {
   Write-Output "temp kept: $tmp"
 }
