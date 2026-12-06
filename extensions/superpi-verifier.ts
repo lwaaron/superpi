@@ -285,6 +285,33 @@ async function scoreWithRetry(
  *      依据是实测失败**成簇**出现，不是均匀散布。
  * 两者都会把「为什么提前结束」写进结果，不让它变成静默截断。
  */
+/**
+ * 并发评估的池子大小。
+ *
+ * 为什么需要并发：4 条准则 × 3 次重复 = 12 次请求，串行时总耗时是 12 × 单次耗时。
+ * 实测单次 3~15 秒，串行就是 36~180 秒的纯等待 —— 这是**架构造成的延迟**，
+ * 不是模型速度问题，必须消掉。
+ *
+ * 为什么是 3 而不是更高：同一 provider 的并发上限未知，打太高会触发限流，
+ * 而限流会让样本失败 —— 那是用「更快」换「更不准」，本末倒置。
+ * 3 是「明显缩短等待」与「不触发限流」之间的保守取值。
+ */
+const CONCURRENCY = 3
+
+/**
+ * 按准则逐条评估。**并发执行**：所有（准则 × 重复）任务进入一个池子，
+ * 池子大小受 CONCURRENCY 限制，结果按准则归位。
+ *
+ * 为什么按「任务」并发而不是按「准则」并发：
+ * 按准则并发时，若某条准则很快、另一条很慢，快的那些槽位会空转。
+ * 按任务并发能让槽位始终饱和，总耗时更接近 ceil(任务数 / 并发度)。
+ *
+ * 两道结构性闸门（都不是兜底，是对已知端点行为的显式建模）：
+ *   ① 总时间预算：到点立即停，报告已采到的部分。
+ *   ② 连续失败熔断：连续 N 次拿不到分布 → 判定本段端点不可用，停止。
+ *      依据是实测失败**成簇**出现，不是均匀散布。
+ * 两者都会把「为什么提前结束」写进结果，不让它变成静默截断。
+ */
 async function judgeAll(
   ctx: ExtensionContext,
   criteria: { name: string; text: string }[],
@@ -294,8 +321,9 @@ async function judgeAll(
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ results: unknown[]; attempts: number; failures: string[]; retried: number;
   stoppedBy?: 'budget' | 'failures' | 'aborted' }> {
-  const results: unknown[] = []
   const failures: string[] = []
+  // 每条准则一个桶：并发下完成顺序不确定，但聚合（中位数）与顺序无关。
+  const buckets: ScoreAttempt[][] = criteria.map(() => [])
   let attempts = 0
   let retried = 0
   let consecutiveFailures = 0
@@ -303,34 +331,49 @@ async function judgeAll(
   const total = criteria.length * repeats
   const deadline = Date.now() + TOTAL_BUDGET_MS
 
-  for (const criterion of criteria) {
-    const runs: ScoreAttempt[] = []
-    for (let i = 0; i < repeats; i += 1) {
-      if (signal?.aborted) { stoppedBy ??= 'aborted'; break }
-      if (Date.now() > deadline) { stoppedBy ??= 'budget'; break }
-      if (consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT) { stoppedBy ??= 'failures'; break }
+  // 展平成任务列表，让槽位始终饱和。
+  const tasks: { ci: number }[] = []
+  for (let ci = 0; ci < criteria.length; ci += 1) {
+    for (let ri = 0; ri < repeats; ri += 1) tasks.push({ ci })
+  }
+  let cursor = 0
 
-      const { attempt, tries, errors } = await scoreWithRetry(ctx, criterion, candidate, signal)
+  const worker = async () => {
+    for (;;) {
+      if (stoppedBy) return
+      const index = cursor
+      cursor += 1
+      if (index >= tasks.length) return
+      if (signal?.aborted) { stoppedBy ??= 'aborted'; return }
+      if (Date.now() > deadline) { stoppedBy ??= 'budget'; return }
+      if (consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT) { stoppedBy ??= 'failures'; return }
+
+      const { ci } = tasks[index]
+      const { attempt, tries, errors } = await scoreWithRetry(ctx, criteria[ci], candidate, signal)
       attempts += 1
       if (tries > 1) retried += 1
-      runs.push(attempt)
+      buckets[ci].push(attempt)
       if (attempt.ok) {
         consecutiveFailures = 0
       } else {
         consecutiveFailures += 1
         // 把每一次失败都记下来：只报最后一次会掩盖「它一直在抖」这个事实。
-        failures.push(criterion.name + '：' + (errors.length ? errors.join(' / ') : attempt.reason ?? '未知'))
+        failures.push(criteria[ci].name + '：' + (errors.length ? errors.join(' / ') : attempt.reason ?? '未知'))
       }
       onProgress?.(attempts, total)
     }
-    const usable = runs.filter(r => r.ok).map(r => ({
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, worker))
+
+  const results = criteria.map((criterion, ci) => {
+    const usable = buckets[ci].filter(r => r.ok).map(r => ({
       expectation: r.expectation!,
       peak: r.peak!,
       degenerate: r.degenerate!,
     }))
-    results.push(judgeCriterion(criterion, usable))
-    if (stoppedBy) break
-  }
+    return judgeCriterion(criterion, usable)
+  })
 
   return { results, attempts, failures, retried, stoppedBy }
 }

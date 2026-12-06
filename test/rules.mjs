@@ -137,12 +137,19 @@ const KEYWORDS = [
   ['mock数据', 'mock 数据跑通流程'],
   ['浏览器扩展', '浏览器扩展控制'],
   ['清理或关闭', '清理浏览器标签页'],
+  // 0.63.0 新增两条：都是实测出来的真实短板，不是凑数。
+  // 语言纯净：中文场景混入英文词会拖慢阅读（实测 F1 失分点）。
+  ['不混入英文单词', '正文语言纯净（不混英文）'],
+  ['照原样保留', '代码/命令/API 名不被翻译'],
+  // 前提自检：需求自相矛盾时硬凑，会让下游基于假前提继续工作（实测 N4/N5/N6）。
+  ['自相矛盾', '需求前提自检'],
+  ['凑', '禁止靠凑数满足要求'],
 ]
 let missingKeywords = []
 for (const [needle, label] of KEYWORDS) {
   if (DEFAULT_RULES_TEXT.includes(needle) !== true) missingKeywords.push(label)
 }
-eq(missingKeywords, [], '默认文案覆盖用户给的 21 条要点（缺：' + missingKeywords.join(' / ') + '）')
+eq(missingKeywords, [], '默认文案覆盖用户给定的要点，以及实测补充的两条（缺：' + missingKeywords.join(' / ') + '）')
 ok(DEFAULT_RULES_TEXT.length < MAX_RULES_TEXT, '默认文案在长度上限内')
 
 /* ═════════════════════════════════════════════════ C. 校验 / 视图 / 渲染 */
