@@ -577,7 +577,7 @@ check('文本卫生：全仓无 U+FFFD（汉字被写坏的替换符）', hygien
 check('文本卫生：全仓无控制字符（U+0007 就是它让请求体变成 invalid JSON）', hygieneCtrl === 0, 'count=' + String(hygieneCtrl) + ' 见 ' + hygieneOffenders.join(', '))
 check('文本卫生：全仓无孤立代理项（JSON 里非法、落盘必坏）', hygieneSurrogate === 0, 'count=' + String(hygieneSurrogate) + ' 见 ' + hygieneOffenders.join(', '))
 
-// ── 10. 账本结构与「刻意不建」判据（0.65.0）──────────────────────────────
+// ── 10. 账本结构与「刻意不建」判据（0.65.0 引入 / 0.66.0 改 L6 口径）──────
 //
 // 病根不在文档层。0.65.0 之前的门禁**完全不知道** `docs/parity.md` 里有第六种状态
 // 与 `## 0.1` 账本，于是插入新节的那次编辑把 `## 1. RPC 命令矩阵（33 条）`
@@ -589,9 +589,9 @@ check('文本卫生：全仓无孤立代理项（JSON 里非法、落盘必坏�
 // `## 0.1` 自己写着「任何测试都拦不住它」—— 那说的是**空壳需求**拦不住；
 // 账本**自身**的完整性完全可以被拦住，而且必须被拦住，否则 §0.1 只是又一份会烂掉的文档。
 //
-// 判据分六组（L1–L6），与验收文档逐条对应。全部硬失败，无 try/catch 兜底：
+// 判据分七组（L1–L7），与验收文档逐条对应。全部硬失败，无 try/catch 兜底：
 // 解析不出来本身就是缺陷，不允许退化成「跳过」。
-section('10. 账本结构与刻意不建判据（0.65.0）')
+section('10. 账本结构与刻意不建判据（0.65.0 引入 / 0.66.0 改 L6）')
 const parityDoc = fs.readFileSync(path.join(root, 'docs', 'parity.md'), 'utf8')
 const docLines = parityDoc.split(/\r?\n/)
 const countDocHeading = (prefix) => docLines.filter((line) => line.startsWith(prefix)).length
@@ -605,13 +605,36 @@ function docSection(headingPrefix) {
   }
   return docLines.slice(start)
 }
-/** 表头之后的数据行（跳过分隔行），按 | 切列；遇到第一个非表格行即停。 */
+/**
+ * 按**未转义的** `|` 切分一行表格。
+ *
+ * 为什么不能用 `line.split('|')`：Markdown 单元格里的字面量管道必须写成 `\|`，
+ * 而 `split` 不认转义 —— 于是「复核方式」列里写一条 `grep -nE "a\|b"` 就会被解析成
+ * 两列，整个登记表被判成 5 列。0.66.0 新增两条登记项时实测踩到（L4 报 row1:cols=5）。
+ * 判据要求「四列非空」，解析器就必须先正确认列，否则判据本身会制造假红/假绿。
+ */
+function splitTableRow(line) {
+  const cells = []
+  let current = ''
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index]
+    if (ch === '\\' && line[index + 1] === '|') { current += '|'; index += 1; continue }
+    if (ch === '|') { cells.push(current); current = ''; continue }
+    current += ch
+  }
+  cells.push(current)
+  const first = cells.length > 0 && cells[0].trim() === '' ? 1 : 0
+  const last = cells.length > 0 && cells[cells.length - 1].trim() === '' ? cells.length - 1 : cells.length
+  return cells.slice(first, last).map((cell) => cell.trim())
+}
+
+/** 表头之后的数据行（跳过分隔行），按未转义的 | 切列；遇到第一个非表格行即停。 */
 function docTableRows(headerIndex) {
   const rows = []
   if (headerIndex < 0) return rows
   for (let index = headerIndex + 2; index < docLines.length; index += 1) {
     if (docLines[index].startsWith('|') === false) break
-    rows.push(docLines[index].split('|').slice(1, -1).map((cell) => cell.trim()))
+    rows.push(splitTableRow(docLines[index]))
   }
   return rows
 }
@@ -629,7 +652,8 @@ const statusNames = []
 if (statusHeaderAt >= 0) {
   for (let index = statusHeaderAt + 2; index < docLines.length; index += 1) {
     if (docLines[index].startsWith('|') === false) break
-    const name = docLines[index].split('|')[1] === undefined ? '' : docLines[index].split('|')[1].trim()
+    const cells = splitTableRow(docLines[index])
+    const name = cells.length > 0 ? cells[0] : ''
     if (name === '' || /^-+$/.test(name) === true) continue
     statusNames.push(name)
   }
@@ -658,7 +682,7 @@ eq('L3 每条来源行的全角括号都配对', unbalancedSources, [])
 // L4 登记表四项齐备：缺任何一项即视为未登记（与「没做」同义，§0.1 的原文判据）。
 const ledgerHeaderAt = docLines.findIndex((line) => line.startsWith('| 能力 | 判据 | 复核方式 | 失效条件 |'))
 check('L4 找到登记表表头', ledgerHeaderAt >= 0)
-const ledgerHeader = ledgerHeaderAt < 0 ? [] : docLines[ledgerHeaderAt].split('|').slice(1, -1).map((cell) => cell.trim())
+const ledgerHeader = ledgerHeaderAt < 0 ? [] : splitTableRow(docLines[ledgerHeaderAt])
 eq('L4 登记表表头四列（能力/判据/复核方式/失效条件）', ledgerHeader, ['能力', '判据', '复核方式', '失效条件'])
 const ledgerRows = docTableRows(ledgerHeaderAt)
 const ledgerBrokenCells = []
@@ -680,10 +704,16 @@ check('L5 反空转：状态表 ≥ 6 行', statusNames.length >= 6, 'rows=' + S
 check('L5 反空转：登记项 ≥ 1 条', ledgerRows.length >= 1, 'rows=' + String(ledgerRows.length))
 check('L5 反空转：账本字节数 ≥ 100000（防被截断后判据恰好通过）', Buffer.byteLength(parityDoc, 'utf8') >= 100000, 'bytes=' + String(Buffer.byteLength(parityDoc, 'utf8')))
 
-// L6 待补登记的边界：不许靠删节或凭推测补写，让账本「看起来完整」。
-check('L6 待补登记节仍在', countDocHeading('### 待补登记：已提出、原文未落盘') === 1, 'count=' + String(countDocHeading('### 待补登记：已提出、原文未落盘')))
-check('L6 明写「不许凭推测补写」', parityDoc.includes('不许凭推测补写') === true)
-check('L6 明写「不许在未知的入口上先搭空壳」', parityDoc.includes('不许在未知的入口上先搭空壳') === true)
+// L6 账本不许留「未完成标记」（0.66.0 改口径）。
+// 0.65.0 的写法是「待补登记：原文未落盘」并要求它存在 —— 那是**备忘录**，不是账本。
+// §0.1 自己的登记定义是「四项齐备才算登记，缺项即视为未登记（与「没做」同义）」，
+// 所以一个「待补」节按定义就不该存在；它只会让后来者反复考古（实测：连续三轮都在找那三条原文）。
+// 0.66.0 起改为：原文不可复核就按四项格式**重新推导**并写明来源，空洞不允许存在。
+const ledgerSection = docSection('## 0.1 刻意不建的能力账本')
+check('L6 反空转：§0.1 确实解析到内容', ledgerSection.length >= 20, 'lines=' + String(ledgerSection.length))
+const unfinishedMarkers = ledgerSection.filter((line) => /待补登记|原文已丢失|原文丢失|待确认/.test(line) === true)
+eq('L6 §0.1 内无「待补 / 原文丢失 / 待确认」类未完成标记', unfinishedMarkers, [])
+check('L6 §0.1 写明重新推导的来源（原文不可复核时不冒充）', ledgerSection.some((line) => line.includes('重新推导') === true) === true)
 
 // L7 现行章节不写门禁规模：数字手写副本必然漂移。
 // 实证：§0 在 0.65.0 之前写着 78 / 291 / 276 / 1013 / 430 / 481，而实测是 126 / 444 / 628 / 1133 / 444 / 628 ——
