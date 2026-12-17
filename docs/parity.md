@@ -1,6 +1,6 @@
 # superpi 两端能力对齐账本（parity）
 
-> 上游基线：pi `1.5.2`（`src/rpc-contract.mjs` 的 `PI_VERSION`）· 契约唯一权威 = `packages/coding-agent/src/modes/rpc/rpc-types.ts`（303 行）、`src/modes/rpc/rpc-mode.ts`（846 行，`switch` 在 `:404-737`）、`src/core/agent-session.ts`（4714 行，`AgentSessionEvent` 在 `:220-261`）· **本插件自身版本不在此声明**：唯一真源是 `package.json`，写了只会过期
+> pi 基线：`1.5.2`（`src/rpc-contract.mjs` 的 `PI_VERSION`）—— 已二次开发，**不再从上游升级**（2026-12-17 确认），基线数字只作历史坐标· 契约唯一权威 = `packages/coding-agent/src/modes/rpc/rpc-types.ts`（303 行）、`src/modes/rpc/rpc-mode.ts`（846 行，`switch` 在 `:404-737`）、`src/core/agent-session.ts`（4714 行，`AgentSessionEvent` 在 `:220-261`）· **本插件自身版本不在此声明**：唯一真源是 `package.json`，写了只会过期
 > 本文档是 `AGENTS.md` §3「100% 对齐」的账本。任何一行状态变化必须同步改这里，否则视为未完成。**本账本由 `test/parity.mjs` 与 `test/host-parity.mjs` 机器兜底**，人肉维护只是第一道。
 
 ## 0. 怎么读这张表
