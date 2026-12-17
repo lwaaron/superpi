@@ -149,11 +149,31 @@ try {
   const extensionDir = path.join(agentDir, 'extensions')
   await fs.mkdir(extensionDir, { recursive: true })
   await fs.mkdir(workspace, { recursive: true })
+  /**
+   * 复制扩展**连同它相对 import 的本地模块**（0.68.0）。
+   *
+   * 原来是一份手写清单。0.68.0 给 `superpi-context-guard.ts` 加了
+   * `./superpi-model-capabilities.mjs` 这一条 import 后，这份清单没有它 ——
+   * 扩展在装配阶段加载失败，守卫的写入时图片限额整段失效，本夹具第二条断言即红。
+   * 手写清单在「扩展新增本地依赖」时必然漂移，所以改成从源码里递归解析相对 import。
+   */
+  const copyExtension = async (file, seen = new Set()) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const sourcePath = path.join(root, 'extensions', file)
+    const targetPath = path.join(extensionDir, file)
+    await fs.copyFile(sourcePath, targetPath)
+    const source = await fs.readFile(sourcePath, 'utf8')
+    for (const match of source.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) {
+      const spec = match[1]
+      const dep = spec.endsWith('.mjs') || spec.endsWith('.ts') ? spec : spec + '.mjs'
+      await copyExtension(dep, seen)
+    }
+  }
   for (const file of ['superpi-delivery.ts', 'superpi-verification.mjs', 'superpi-text-bytes.mjs',
     'superpi-review.mjs',
-    'superpi-context-guard.ts', 'superpi-context-guard.mjs', 'superpi-modalities.mjs',
-    'superpi-turn-recovery.ts', 'superpi-turn-verdict.mjs']) {
-    await fs.copyFile(path.join(root, 'extensions', file), path.join(extensionDir, file))
+    'superpi-context-guard.ts', 'superpi-turn-recovery.ts', 'superpi-turn-verdict.mjs']) {
+    await copyExtension(file)
   }
   await fs.writeFile(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { scripted: {
     baseUrl: 'http://superpi-delivery.invalid/v1', api: 'openai-completions', apiKey: 'fixture',

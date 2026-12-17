@@ -52,6 +52,7 @@ import {
   overridesFor,
   readModalitiesStateSync,
 } from './superpi-modalities.mjs'
+import { hasThinkingPrefixBinding } from './superpi-model-capabilities.mjs'
 
 export const GUARD_COMMAND = 'superpi-context'
 
@@ -79,6 +80,7 @@ function summarize(stats) {
   const parts = []
   if (stats.stages.images > 0) parts.push(stats.stages.images + ' 条含图消息改为占位')
   if (stats.stages.thinking > 0) parts.push(stats.stages.thinking + ' 条思考已丢弃')
+  if (stats.prefixCheckThinkingDropped > 0) parts.push('前缀绑定：' + stats.prefixCheckThinkingDropped + ' 条失效思考已移除')
   if (stats.stages.toolText > 0) parts.push(stats.stages.toolText + ' 条工具结果已截断')
   if (stats.stages.replies > 0) parts.push(stats.stages.replies + ' 条旧回复已折叠')
   return parts.length === 0 ? '无需裁剪' : parts.join('，')
@@ -169,7 +171,17 @@ export default function contextGuard(pi) {
       let next
       if (settings.enabled === true) {
         const windowTokens = resolveWindowTokens(ctx, settings)
-        const planned = planContextWindow(filtered, { windowTokens, settings })
+        /**
+         * thinking 前缀绑定（0.68.0）：Anthropic「preserved thinking」模型上，
+         * 改动 system / tools / 更早消息会让改动点之后的 thinking 失效（官方：可能 400）。
+         * 把「这个模型是否跑 prefix check」作为事实传进裁剪器，由它决定两条策略
+         * （没超预算零改动；裁剪后移除改动点之后的 thinking）。
+         */
+        const planned = planContextWindow(filtered, {
+          windowTokens,
+          settings,
+          thinkingPrefixBinding: hasThinkingPrefixBinding(ctx?.model),
+        })
         next = planned.messages
         lastStats = planned.stats
         /**

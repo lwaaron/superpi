@@ -1111,6 +1111,46 @@ if (extensionModule !== null) {
   ok(tolerant !== null && Array.isArray(tolerant.messages), '设置文件坏掉时退回默认并继续守护（不抛）')
 }
 
+/* ═══════════════════════════════════════ H. thinking 前缀绑定（0.68.0） */
+
+/**
+ * 官方规则（preserved-thinking/prefix-checks）：prefix check 比较的是发出去的
+ * system / tools / 每一条更早消息 —— 裁剪改动了前缀，改动点之后的 thinking 必须移除
+ * （「remove the kept turns' thinking」），否则可能 400。
+ *
+ * 这一层只证明「扩展真的把模型能力传进了裁剪器」：纯函数层已由
+ * test/model-capabilities.mjs 覆盖。
+ */
+if (extensionModule !== null) {
+  const h = {}
+  extensionModule.default({ on: (name, fn) => { h[name] = fn }, registerCommand: () => {} })
+  fs.writeFileSync(guardFile, JSON.stringify({ enabled: true, targetRatio: 0.5, keepRecentTurns: 2, keepRecentMessages: 20 }), 'utf8')
+
+  const countThinking = messages => messages.reduce((sum, message) =>
+    sum + (Array.isArray(message.content) ? message.content.filter(block => block?.type === 'thinking').length : 0), 0)
+
+  const prefixModel = { id: 'claude-opus-5-5', contextWindow: windowTokens }
+  const out = await h.context({ messages: manyTurns }, { model: prefixModel })
+  ok(out !== null && Array.isArray(out.messages), 'H1 前缀绑定模型超限时仍然裁剪')
+  let firstChanged = -1
+  for (let i = 0; i < Math.min(manyTurns.length, out.messages.length); i += 1) {
+    if (manyTurns[i] !== out.messages[i]) { firstChanged = i; break }
+  }
+  ok(firstChanged !== -1, 'H2 确实改动了消息')
+  let after = 0
+  for (let i = firstChanged; i < out.messages.length; i += 1) after += countThinking([out.messages[i]])
+  eq(after, 0, 'H3 改动点之后不再有 thinking（扩展把能力传进了裁剪器）')
+
+  // 非前缀绑定模型：thinking 不因 prefix 规则被移除（原有顺序：最后才动）。
+  const plainOut = await h.context({ messages: manyTurns }, { model: { id: 'gpt-4o', contextWindow: windowTokens } })
+  ok(plainOut !== null && Array.isArray(plainOut.messages), 'H4 非前缀绑定模型超限时仍然裁剪')
+  ok(countThinking(plainOut.messages) > 0, 'H5 非前缀绑定模型保留 thinking（prefix 规则未误伤）')
+
+  // 前缀绑定模型 + 未超预算：原样返回 undefined（零改动）。
+  const small = await h.context({ messages: turn(0).concat(turn(1)) }, { model: { ...prefixModel, contextWindow: 10000000 } })
+  eq(small, undefined, 'H6 前缀绑定模型未超预算时返回 undefined（零改动）')
+}
+
 /* ═══════════════════════════════════════ G. 写入时图片限额（tool_result，0.17.0） */
 
 /**

@@ -83,7 +83,7 @@ const API_PREFIX = '/api/' + PLUGIN_ID
 const MAX_SESSIONS = 8
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 /** GET /contract 里 version 字段的取值：本插件对外的契约版本，与 package.json 解耦。 */
-const CONTRACT_VERSION = '0.67.0'
+const CONTRACT_VERSION = '0.68.0'
 /** 历史会话列表的条数窗口（与 src/session-store.mjs 的 DEFAULT_LIMIT/MAX_LIMIT 一致）。 */
 const HISTORY_DEFAULT_LIMIT = 20
 const HISTORY_MAX_LIMIT = 200
@@ -192,6 +192,8 @@ const SELF_FILES = [
   // 所以改完只需重装扩展 + 重启 pi 会话，不需要重启 DSH。
   { rel: 'extensions/superpi-context-guard.mjs', runtime: false },
   { rel: 'extensions/superpi-context-guard.ts', runtime: false },
+  // 模型能力（0.68.0）：只被 pi 扩展（context-guard）import，host 不 import 它。
+  { rel: 'extensions/superpi-model-capabilities.mjs', runtime: false },
   // 模型模态的唯一模型层。host 的 /modalities 两条路由直接 import 它，
   // 所以改完必须重启 DSH（否则面板算的规则和进程里那份对不上）。
   { rel: 'extensions/superpi-modalities.mjs', runtime: true },

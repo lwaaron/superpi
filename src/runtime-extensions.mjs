@@ -25,6 +25,8 @@ export const EXTENSION_FILES = [
   ['text-bytes-module', 'superpi-text-bytes.mjs'],
   ['turn-verdict-module', 'superpi-turn-verdict.mjs'],
   ['context-guard-module', 'superpi-context-guard.mjs'],
+  // 模型能力模块（0.68.0）必须在 context-guard 扩展**之前**：扩展顶层 import 它。
+  ['model-capabilities-module', 'superpi-model-capabilities.mjs'],
   ['clipboard-module', 'superpi-clipboard.mjs'],
   ['editor', 'superpi-editor.ts'],
   ['text-integrity', 'superpi-text-integrity.ts'],

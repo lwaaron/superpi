@@ -1201,6 +1201,22 @@ function foldReply(message) {
 }
 
 /**
+ * 找出 `next` 相对 `original` 的第一个被改动位置（0.68.0）。
+ *
+ * 前置：裁剪的每个阶段都只返回新对象、不改原对象（`replaceImages` / `dropThinking` /
+ * `truncateToolText` / `foldToolResult` / `foldReply` 都是 `{ ...message, ... }`），
+ * 所以引用比较是可靠的。长度不同（丢了最旧的轮次）时改动点视为 0。
+ * 返回 -1 表示完全没变。
+ */
+function firstChangedIndex(original, next) {
+  const length = Math.min(original.length, next.length)
+  for (let i = 0; i < length; i += 1) {
+    if (original[i] !== next[i]) return i
+  }
+  return original.length === next.length ? -1 : length
+}
+
+/**
  * 按阶段裁剪，每阶段后重算，达标即停。
  *
  * 返回 `{ messages, stats }`。`stats.overBudget === true` 表示「已经裁到最狠仍超预算」——
@@ -1210,6 +1226,14 @@ function foldReply(message) {
 export function planContextWindow(messages, options = {}) {
   const list = Array.isArray(messages) ? normalizeToolHistory(messages) : []
   const settings = normalizeGuardSettings(options.settings ?? DEFAULT_GUARD_SETTINGS)
+  /**
+   * 模型是否对 thinking 做前缀绑定（0.68.0）。
+   * 由调用方按 `hasThinkingPrefixBinding(ctx.model)` 传入；默认 false，行为与改造前逐字节一致。
+   * 为真时本函数有两条不同的策略（见下方「prefix 段」）：
+   *   ① 没超预算就**不动任何消息**（改动即让改动点之后的 thinking 失效）；
+   *   ② 一旦裁剪改动过前缀，**移除改动点之后的全部 thinking**（官方修法）。
+   */
+  const thinkingPrefixBinding = options.thinkingPrefixBinding === true
   const windowTokens = Math.round(clamp(options.windowTokens, 0, 100000000, settings.windowTokens))
   /**
    * 预算 = 窗口 × targetRatio − 不可裁剪的固定开销。
@@ -1269,6 +1293,11 @@ export function planContextWindow(messages, options = {}) {
     imagesKept: 0,
     /** 兜底阶段丢掉了几个最旧的轮次（0 = 不需要兜底）。 */
     droppedTurns: 0,
+    /**
+     * thinking 前缀绑定模型（0.68.0）：裁剪改动了前缀之后，被移除的 thinking 条数。
+     * 0 = 没发生裁剪，或模型不跑 prefix check。见 planContextWindow 的 prefix 段。
+     */
+    prefixCheckThinkingDropped: 0,
   }
   if (settings.enabled !== true) return { messages: list, stats: { ...emptyStats, disabled: true } }
   if (budget <= 0) return { messages: list, stats: { ...emptyStats, noWindow: true } }
@@ -1292,7 +1321,15 @@ export function planContextWindow(messages, options = {}) {
     }
     return seen > settings.keepRecentImagesPerTurn
   })()
-  if (before <= budget && hasTurnImageOverflow !== true) return { messages: list, stats: emptyStats }
+  /**
+   * 提前返回的分叉（0.68.0）。
+   * 默认（非前缀绑定模型）：只要「没超预算且本轮图片没超限额」就原样返回。
+   * thinking 前缀绑定模型：**只要没超预算就原样返回** —— 任何改动（含无条件的图片占位）
+   * 都会让改动点之后的 thinking 失效（官方 prefix check），而没超预算时这笔代价纯亏。
+   */
+  if (before <= budget && (thinkingPrefixBinding === true || hasTurnImageOverflow !== true)) {
+    return { messages: list, stats: emptyStats }
+  }
 
   // budget 必须传：保护区的 token 上限要以「预算」为基准（与裁剪同源），
   // 否则保护区会吃掉预算的 64%，一触发兜底就塌到 6%（见 protectionStartIndex 注释）。
@@ -1421,8 +1458,10 @@ export function planContextWindow(messages, options = {}) {
     return stats.after <= budget
   }
   const done = () =>
+    // 前缀绑定模型：images 不再无条件（wholeList=false），与其它阶段一样「达标即停」。
+    // 无条件的图片占位会在没超预算时也改前缀，白白让 thinking 失效（0.68.0）。
     progressApply('images', (message, index) => replaceImages(message, callIndex,
-      historicalImages.get(index) ?? turnImages.get(index) ?? 0), true) ||
+      historicalImages.get(index) ?? turnImages.get(index) ?? 0), thinkingPrefixBinding !== true) ||
     progressApply('toolText', message => truncateToolText(message, settings.maxTextChars)) ||
     progressApply('toolFold', message => foldToolResult(message)) ||
     projectOldWrites() ||
@@ -1440,6 +1479,30 @@ export function planContextWindow(messages, options = {}) {
     if (reaped.messages !== current) {
       current = reaped.messages
       stats.droppedTurns = reaped.droppedTurns
+      stats.after = estimateMessagesTokens(current, settings)
+    }
+  }
+
+  /**
+   * prefix 段（0.68.0）—— thinking 前缀绑定模型裁剪后的必做动作。
+   *
+   * 官方（preserved-thinking/prefix-checks）：「Trims, collapses, or summarizes older turns,
+   * and keeps the latest ones unchanged」→「remove the kept turns' thinking」。
+   * 判据：prefix check 比较的是发出去的 `system` / `tools` / 每一条更早消息 ——
+   * 只要改动点在索引 `k`，索引 `>= k` 的消息里的 thinking 全部失效（含同一消息内
+   * thinking 之前的文本被改的情况）。改动点之前（`< k`）的消息没变，它们的 thinking 保留。
+   *
+   * 不这样做会怎样：官方「可能 400」—— 失败的 block 会被 API 拒绝或静默丢弃。
+   */
+  if (thinkingPrefixBinding === true) {
+    const firstChanged = firstChangedIndex(list, current)
+    if (firstChanged !== -1) {
+      let dropped = 0
+      for (let i = firstChanged; i < current.length; i += 1) {
+        const next = dropThinking(current[i])
+        if (next !== null) { current[i] = next; dropped += 1 }
+      }
+      stats.prefixCheckThinkingDropped = dropped
       stats.after = estimateMessagesTokens(current, settings)
     }
   }
