@@ -194,11 +194,18 @@ try {
   }
   fs.writeFileSync(pkgPath, cleanPkg)
 
-  // ── 4. README 里的 tarball 名跟当前版本对齐 ─────────────────────────
+  // ── 4. README 不许硬编码当前版本的 tarball 名（0.67.0 反转判据）───────
+  //
+  // 原判据是「README 必须含 superpi-<当前版本>.tgz」，理由是「照着文档装会找不到文件」。
+  // 但那个理由只在「文档写死一个版本号」时才成立，而写死版本号意味着每次升版都要手改
+  // README 三处 —— 一个必漂的手写副本，只是被门禁拖着同步而已（0.64→0.65→0.66 连着改了三轮）。
+  // 现在改成 `superpi-<版本>` 占位符，与 README 打包一节已有的 `superpi-<ver>.tgz` 写法统一；
+  // 真正的文件名由 `npm pack` 的实际输出决定。判据反转为「不许出现当前版本号」。
+  // 注意只禁当前版本：README 历史章节里的旧版本名（如 superpi-0.8.0.tgz）是历史事实，必须保留。
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8')
-  const tarball = 'superpi-' + realVersion + '.tgz'
-  console.log('4) README 应含', tarball, '→', readme.includes(tarball))
-  assert(readme.includes(tarball), 'README 里没有 ' + tarball + '，照着文档装会找不到文件')
+  const currentTarball = 'superpi-' + realVersion + '.tgz'
+  console.log('4) README 硬编码当前版本 tarball →', readme.includes(currentTarball))
+  assert(readme.includes(currentTarball) === false, 'README 里硬编码了 ' + currentTarball + '（请改用 superpi-<版本>.tgz 占位符）')
 
   // 登记表描述覆盖下限，执行器的顺序表描述本次实际要运行的文件。
   const inventory = JSON.parse(fs.readFileSync(path.join(root, 'test', 'gate-inventory.json'), 'utf8'))

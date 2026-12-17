@@ -577,7 +577,7 @@ check('文本卫生：全仓无 U+FFFD（汉字被写坏的替换符）', hygien
 check('文本卫生：全仓无控制字符（U+0007 就是它让请求体变成 invalid JSON）', hygieneCtrl === 0, 'count=' + String(hygieneCtrl) + ' 见 ' + hygieneOffenders.join(', '))
 check('文本卫生：全仓无孤立代理项（JSON 里非法、落盘必坏）', hygieneSurrogate === 0, 'count=' + String(hygieneSurrogate) + ' 见 ' + hygieneOffenders.join(', '))
 
-// ── 10. 账本结构与「刻意不建」判据（0.65.0 引入 / 0.66.0 改 L6 口径）──────
+// ── 10. 账本结构与「刻意不建」判据（0.65.0 引入 / 0.66.0 改 L6 / 0.67.0 加 L8）──────
 //
 // 病根不在文档层。0.65.0 之前的门禁**完全不知道** `docs/parity.md` 里有第六种状态
 // 与 `## 0.1` 账本，于是插入新节的那次编辑把 `## 1. RPC 命令矩阵（33 条）`
@@ -589,9 +589,9 @@ check('文本卫生：全仓无孤立代理项（JSON 里非法、落盘必坏�
 // `## 0.1` 自己写着「任何测试都拦不住它」—— 那说的是**空壳需求**拦不住；
 // 账本**自身**的完整性完全可以被拦住，而且必须被拦住，否则 §0.1 只是又一份会烂掉的文档。
 //
-// 判据分七组（L1–L7），与验收文档逐条对应。全部硬失败，无 try/catch 兜底：
+// 判据分八组（L1–L8），与验收文档逐条对应。全部硬失败，无 try/catch 兜底：
 // 解析不出来本身就是缺陷，不允许退化成「跳过」。
-section('10. 账本结构与刻意不建判据（0.65.0 引入 / 0.66.0 改 L6）')
+section('10. 账本结构与刻意不建判据（0.65.0 引入 / 0.66.0 改 L6 / 0.67.0 加 L8）')
 const parityDoc = fs.readFileSync(path.join(root, 'docs', 'parity.md'), 'utf8')
 const docLines = parityDoc.split(/\r?\n/)
 const countDocHeading = (prefix) => docLines.filter((line) => line.startsWith(prefix)).length
@@ -726,6 +726,24 @@ const livePreamble = liveStart < 0 || liveEnd <= liveStart ? [] : docLines.slice
 check('L7 反空转：§0 到 §1 之间确实扫到了内容', livePreamble.length >= 20, 'lines=' + String(livePreamble.length))
 const liveSizeCopies = livePreamble.filter((line) => /\d+\s*checks/.test(line) === true || /\d+\s*项流水线/.test(line) === true)
 eq('L7 §0/§0.1 不写门禁规模（唯一真源是 gate-inventory.json）', liveSizeCopies, [])
+
+// L8 跨文档：版本与规模的手写副本不许在其它文档里长回来（0.67.0）。
+// 0.65.0–0.66.0 把 parity.md 里的副本清干净了，但 AGENTS.md 与 README.md 仍各有一份：
+//   - AGENTS.md §8 自称「现状快照（… v0.10.0）」，内容其实是 0.4–0.10 的变更史，
+//     而版本号落后几十个版本 —— 标题与内容、标题与事实，两处都对不上；
+//   - AGENTS.md 散落四行「门禁规模（0.x）：… 断言」，与本文 §3「规模唯一真源是
+//     gate-inventory.json」的约定**直接冲突**（同一份文档自己打自己）；
+//   - README 写死 `superpi-X.Y.Z.tgz`，每升一版要手改三处（0.64→0.65→0.66 连着改了三轮）。
+// 判据统一为「这种写法不许再出现」。只禁**当前版本**：README 历史章节里的旧版本名
+// （如 `superpi-0.8.0.tgz`）是历史事实，必须保留，不能一刀切。
+const agentsDoc = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8')
+const readmeDoc = fs.readFileSync(path.join(root, 'README.md'), 'utf8')
+check('L8 AGENTS.md 不再自称「现状快照（… vX）」（那是变更史，版本必漂）',
+  /现状快照（[^）]*v\d/.test(agentsDoc) === false)
+check('L8 AGENTS.md 不写散落门禁规模（与 §3 唯一真源约定冲突）',
+  /^- 门禁规模（\d+\.\d+\.\d+）：/m.test(agentsDoc) === false)
+check('L8 README 不写死当前版本的 tarball 名（用 superpi-<版本> 占位符）',
+  readmeDoc.includes('superpi-' + pkg.version + '.tgz') === false, 'version=' + pkg.version)
 
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 console.log('')
