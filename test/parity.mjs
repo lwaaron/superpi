@@ -577,6 +577,126 @@ check('文本卫生：全仓无 U+FFFD（汉字被写坏的替换符）', hygien
 check('文本卫生：全仓无控制字符（U+0007 就是它让请求体变成 invalid JSON）', hygieneCtrl === 0, 'count=' + String(hygieneCtrl) + ' 见 ' + hygieneOffenders.join(', '))
 check('文本卫生：全仓无孤立代理项（JSON 里非法、落盘必坏）', hygieneSurrogate === 0, 'count=' + String(hygieneSurrogate) + ' 见 ' + hygieneOffenders.join(', '))
 
+// ── 10. 账本结构与「刻意不建」判据（0.65.0）──────────────────────────────
+//
+// 病根不在文档层。0.65.0 之前的门禁**完全不知道** `docs/parity.md` 里有第六种状态
+// 与 `## 0.1` 账本，于是插入新节的那次编辑把 `## 1. RPC 命令矩阵（33 条）`
+// 整个吞掉、在来源行之后留下两行断裂碎片，而 `node test/parity.mjs` 仍然
+// `PASS (105 checks)` 退出码 0 —— 一次可复现的假绿（见
+// `docs/acceptance-deliberate-nonbuild.md` 的 E2E-01 实测）。
+//
+// 修法在门禁层：把账本的骨架变成机器判据，让「改坏了但没报错」不可能静默通过。
+// `## 0.1` 自己写着「任何测试都拦不住它」—— 那说的是**空壳需求**拦不住；
+// 账本**自身**的完整性完全可以被拦住，而且必须被拦住，否则 §0.1 只是又一份会烂掉的文档。
+//
+// 判据分六组（L1–L6），与验收文档逐条对应。全部硬失败，无 try/catch 兜底：
+// 解析不出来本身就是缺陷，不允许退化成「跳过」。
+section('10. 账本结构与刻意不建判据（0.65.0）')
+const parityDoc = fs.readFileSync(path.join(root, 'docs', 'parity.md'), 'utf8')
+const docLines = parityDoc.split(/\r?\n/)
+const countDocHeading = (prefix) => docLines.filter((line) => line.startsWith(prefix)).length
+const CN_COUNT = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+/** 取某级标题到下一个同级或更高级标题之间的行；找不到返回空数组。 */
+function docSection(headingPrefix) {
+  const start = docLines.findIndex((line) => line.startsWith(headingPrefix))
+  if (start < 0) return []
+  for (let index = start + 1; index < docLines.length; index += 1) {
+    if (/^## /.test(docLines[index]) === true) return docLines.slice(start, index)
+  }
+  return docLines.slice(start)
+}
+/** 表头之后的数据行（跳过分隔行），按 | 切列；遇到第一个非表格行即停。 */
+function docTableRows(headerIndex) {
+  const rows = []
+  if (headerIndex < 0) return rows
+  for (let index = headerIndex + 2; index < docLines.length; index += 1) {
+    if (docLines[index].startsWith('|') === false) break
+    rows.push(docLines[index].split('|').slice(1, -1).map((cell) => cell.trim()))
+  }
+  return rows
+}
+
+// L1 标题骨架：缺一节 = 整章凭空消失，读者会以为那节从来不存在。
+check('L1 有且仅有一个「## 1. RPC 命令矩阵（33 条）」', countDocHeading('## 1. RPC 命令矩阵（33 条）') === 1, 'count=' + String(countDocHeading('## 1. RPC 命令矩阵（33 条）')))
+check('L1 有且仅有一个「## 0.1 刻意不建的能力账本」', countDocHeading('## 0.1 刻意不建的能力账本') === 1, 'count=' + String(countDocHeading('## 0.1 刻意不建的能力账本')))
+check('L1 有且仅有一个「## 6. 变更记录」', countDocHeading('## 6. 变更记录') === 1, 'count=' + String(countDocHeading('## 6. 变更记录')))
+
+// L2 状态取值：声明说几种，表就必须恰好几种，且集合双向相等。
+const statusDecl = /状态取值（只允许这(.)种）/.exec(parityDoc)
+const declaredStatusCount = statusDecl === null ? -1 : (CN_COUNT[statusDecl[1]] ?? -1)
+const statusHeaderAt = docLines.findIndex((line) => line.startsWith('| 状态 | 含义 |'))
+const statusNames = []
+if (statusHeaderAt >= 0) {
+  for (let index = statusHeaderAt + 2; index < docLines.length; index += 1) {
+    if (docLines[index].startsWith('|') === false) break
+    const name = docLines[index].split('|')[1] === undefined ? '' : docLines[index].split('|')[1].trim()
+    if (name === '' || /^-+$/.test(name) === true) continue
+    statusNames.push(name)
+  }
+}
+check('L2 解析出「只允许这 N 种」的声明', declaredStatusCount > 0, 'declared=' + String(declaredStatusCount))
+check('L2 声明种数与状态表行数一致', declaredStatusCount === statusNames.length, 'declared=' + String(declaredStatusCount) + ' rows=' + String(statusNames.length))
+sameSet('L2 状态取值恰好是六种（含「刻意不建」）', statusNames, ['已实现', '部分', '缺口', '显式忽略', '仅命令行', '刻意不建'])
+
+// L3 无断裂碎片：本次损坏的两种形态各有判据，不靠人肉看 diff。
+const section1Lines = docSection('## 1. RPC 命令矩阵（33 条）')
+const section1Sources = section1Lines.filter((line) => line.startsWith('来源：'))
+check('L3 §1 节内来源行恰好一条', section1Sources.length === 1, 'count=' + String(section1Sources.length))
+check('L3 §1 来源行是完整句（33 个 ### 小节 + rpc-commands.md + rpc-mode.ts:404-737）',
+  section1Sources.length === 1 &&
+  section1Sources[0].includes('33 个') === true &&
+  section1Sources[0].includes('rpc-commands.md') === true &&
+  section1Sources[0].includes('rpc-mode.ts:404-737') === true)
+const fragmentLines = docLines.filter((line) => /^条）$/.test(line.trim()) === true)
+check('L3 无「条）」类断裂残片', fragmentLines.length === 0, 'count=' + String(fragmentLines.length))
+// 半截行的通用形态是「括号没配平」—— 比逐个匹配残片内容更稳，也不怕将来换个断法。
+const unbalancedSources = docLines
+  .filter((line) => line.startsWith('来源：'))
+  .filter((line) => (line.split('（').length - 1) !== (line.split('）').length - 1))
+eq('L3 每条来源行的全角括号都配对', unbalancedSources, [])
+
+// L4 登记表四项齐备：缺任何一项即视为未登记（与「没做」同义，§0.1 的原文判据）。
+const ledgerHeaderAt = docLines.findIndex((line) => line.startsWith('| 能力 | 判据 | 复核方式 | 失效条件 |'))
+check('L4 找到登记表表头', ledgerHeaderAt >= 0)
+const ledgerHeader = ledgerHeaderAt < 0 ? [] : docLines[ledgerHeaderAt].split('|').slice(1, -1).map((cell) => cell.trim())
+eq('L4 登记表表头四列（能力/判据/复核方式/失效条件）', ledgerHeader, ['能力', '判据', '复核方式', '失效条件'])
+const ledgerRows = docTableRows(ledgerHeaderAt)
+const ledgerBrokenCells = []
+ledgerRows.forEach((cells, rowIndex) => {
+  if (cells.length !== 4) ledgerBrokenCells.push('row' + String(rowIndex) + ':cols=' + String(cells.length))
+  cells.forEach((cell, cellIndex) => {
+    if (cell === '') ledgerBrokenCells.push('row' + String(rowIndex) + ':col' + String(cellIndex))
+  })
+})
+eq('L4 每条登记项四列均非空', ledgerBrokenCells, [])
+const ledgerNoEvidence = ledgerRows.filter((cells) => cells.length === 4).filter((cells) => cells[1].includes('`') === false).length
+check('L4 判据列含可复核事实（反引号包住的路径/命令/行号）', ledgerNoEvidence === 0, 'bad=' + String(ledgerNoEvidence))
+
+// L5 反空转：解析器坏掉时「零违规」是假的，必须自己验一次覆盖量。
+// 阈值取当前实测的下方（标题 18 / 状态 6 / 登记 1 / 189 KB），只抓「扫描器或文档被截断」。
+const docHeadingCount = docLines.filter((line) => /^## /.test(line) === true).length
+check('L5 反空转：账本标题数 ≥ 10', docHeadingCount >= 10, 'count=' + String(docHeadingCount))
+check('L5 反空转：状态表 ≥ 6 行', statusNames.length >= 6, 'rows=' + String(statusNames.length))
+check('L5 反空转：登记项 ≥ 1 条', ledgerRows.length >= 1, 'rows=' + String(ledgerRows.length))
+check('L5 反空转：账本字节数 ≥ 100000（防被截断后判据恰好通过）', Buffer.byteLength(parityDoc, 'utf8') >= 100000, 'bytes=' + String(Buffer.byteLength(parityDoc, 'utf8')))
+
+// L6 待补登记的边界：不许靠删节或凭推测补写，让账本「看起来完整」。
+check('L6 待补登记节仍在', countDocHeading('### 待补登记：已提出、原文未落盘') === 1, 'count=' + String(countDocHeading('### 待补登记：已提出、原文未落盘')))
+check('L6 明写「不许凭推测补写」', parityDoc.includes('不许凭推测补写') === true)
+check('L6 明写「不许在未知的入口上先搭空壳」', parityDoc.includes('不许在未知的入口上先搭空壳') === true)
+
+// L7 现行章节不写门禁规模：数字手写副本必然漂移。
+// 实证：§0 在 0.65.0 之前写着 78 / 291 / 276 / 1013 / 430 / 481，而实测是 126 / 444 / 628 / 1133 / 444 / 628 ——
+// 而 §0 的开场句恰恰是「门禁已经是事实，不是目标态」。这正是「数字分散在多处手写副本
+// 就必然漂移」的第二次实证（第一次是 AGENTS.md，0.16.1 已修）。
+// 判据只看 §0/§0.1：`## 6` 是变更记录，允许保留「当时」的规模（那是历史坐标，不是当前态声明）。
+const liveStart = docLines.findIndex((line) => line.startsWith('## 0. 怎么读这张表'))
+const liveEnd = docLines.findIndex((line) => line.startsWith('## 1. RPC 命令矩阵（33 条）'))
+const livePreamble = liveStart < 0 || liveEnd <= liveStart ? [] : docLines.slice(liveStart, liveEnd)
+check('L7 反空转：§0 到 §1 之间确实扫到了内容', livePreamble.length >= 20, 'lines=' + String(livePreamble.length))
+const liveSizeCopies = livePreamble.filter((line) => /\d+\s*checks/.test(line) === true || /\d+\s*项流水线/.test(line) === true)
+eq('L7 §0/§0.1 不写门禁规模（唯一真源是 gate-inventory.json）', liveSizeCopies, [])
+
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 console.log('')
 if (failures.length === 0) {
