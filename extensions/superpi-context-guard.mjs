@@ -44,6 +44,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { scanTextBytes } from './superpi-text-bytes.mjs'
 
 export const GUARD_VERSION = 1
@@ -275,6 +276,8 @@ export const DEFAULT_HYGIENE_TEXT = [
   '- 历史里的图片会在请求前被释放成占位 `[image omitted: 路径]`，这是正常现象；需要再看时按路径重新 read。',
   '- 任务收尾时，把自己生成的临时图片从工作目录移到归档目录（例如 `_scratch/archive/`），不要一直堆在 `_scratch/` 根下。',
   '- **只清理本次任务自己生成的中间产物**；用户提供的原始文件、被引用的素材一律不动，也不要删除任何未经确认的文件。',
+  '- 写阶段总结 / 交接摘要时：保留**可复制的命令**与真实成功过的做法（而不是复述「做了什么」），并记录**试过并失败的路**，以免下一个会话重试。',
+  '- 计划 / 待办状态不要写进摘要：它由任务状态单独维护，摘要只放事实与结论。',
 ].join('\n')
 
 /** 渲染卫生块：停用时返回空串（pi 收到的提示与没装扩展完全一致）。 */
@@ -573,6 +576,33 @@ export function applyMeterToOptions(systemPromptOptions, options = {}) {
 /** 会话切换时重置仪表记忆（否则新会话会误以为"已经写过同样的内容"）。 */
 export function resetMeterMemo() {
   lastMeterText = ''
+}
+
+/* ------------------------------------------------------- 装配指纹（0.70.0） */
+
+function hash16(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex').slice(0, 16)
+}
+
+/**
+ * 装配指纹 —— 只对 provider 可见、与缓存相关的装配面取指纹：
+ * system prompt + 工具声明（名字 + 一行描述）。**故意排除消息历史** ——
+ * 正常循环增长不该被误判成「装配抖动」。
+ *
+ * 为什么需要：pi 的系统提示是 sections + diff 的增量协议（AGENTS.md §5.0.3），
+ * 装配一旦每轮漂移，prompt cache 会持续击穿，而这件事在请求侧没有任何信号。
+ * 把指纹写进观测日志后，「同一装配是否稳定」变成可查的事实。
+ */
+export function fingerprintAssembly(input = {}) {
+  const systemPrompt = typeof input.systemPrompt === 'string' ? input.systemPrompt : ''
+  const selectedTools = Array.isArray(input.selectedTools) ? input.selectedTools.map(String) : []
+  const snippets = input.toolSnippets !== null && typeof input.toolSnippets === 'object' ? input.toolSnippets : {}
+  const snippetEntries = Object.keys(snippets).sort().map(key => [key, typeof snippets[key] === 'string' ? snippets[key] : ''])
+  const canonicalTools = JSON.stringify({ tools: selectedTools, snippets: snippetEntries })
+  return {
+    systemPrompt: hash16(systemPrompt),
+    tools: hash16(canonicalTools),
+  }
 }
 
 /**
@@ -1540,6 +1570,10 @@ export function appendGuardLogSync(stats, { env = process.env, home = os.homedir
       overBudget: stats?.overBudget === true,
       imagesDropped: stats?.imagesDropped ?? 0,
       stages: stats?.stages ?? {},
+      // 0.68.0：前缀绑定模型裁剪后移除的失效 thinking 条数（0 = 没发生）。
+      prefixCheckThinkingDropped: stats?.prefixCheckThinkingDropped ?? 0,
+      // 0.70.0：装配指纹（system prompt + 工具声明）—— 只观测，不参与请求。
+      ...(stats?.assemblyFingerprint === undefined ? {} : { assemblyFingerprint: stats.assemblyFingerprint }),
     })
     let lines = []
     try {

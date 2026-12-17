@@ -1151,6 +1151,64 @@ if (extensionModule !== null) {
   eq(small, undefined, 'H6 前缀绑定模型未超预算时返回 undefined（零改动）')
 }
 
+/* ═══════════════════════════════════════ I. 装配指纹 + 压缩语义（0.70.0） */
+
+section('I. 装配指纹：system prompt + 工具声明；hygiene 含压缩语义')
+
+{
+  const fpA = mod.fingerprintAssembly({
+    systemPrompt: 'sys A', selectedTools: ['read', 'bash'],
+    toolSnippets: { read: 'Read a file', bash: 'Run a command' },
+  })
+  const fpB = mod.fingerprintAssembly({
+    systemPrompt: 'sys A', selectedTools: ['read', 'bash'],
+    toolSnippets: { read: 'Read a file', bash: 'Run a command' },
+  })
+  eq(fpA, fpB, 'I1 同一装配两次指纹相同')
+  eq(fpA.systemPrompt.length, 16, 'I2 systemPrompt 指纹 16 位')
+  eq(fpA.tools.length, 16, 'I3 tools 指纹 16 位')
+  const fpC = mod.fingerprintAssembly({
+    systemPrompt: 'sys B', selectedTools: ['read', 'bash'],
+    toolSnippets: { read: 'Read a file', bash: 'Run a command' },
+  })
+  ok(fpC.systemPrompt !== fpA.systemPrompt, 'I4 改 system prompt → systemPrompt 指纹变化')
+  eq(fpC.tools, fpA.tools, 'I5 只改 system prompt 不影响 tools 指纹')
+  const fpD = mod.fingerprintAssembly({
+    systemPrompt: 'sys A', selectedTools: ['read'],
+    toolSnippets: { read: 'Read a file', bash: 'Run a command' },
+  })
+  ok(fpD.tools !== fpA.tools, 'I6 改工具 → tools 指纹变化')
+  eq(fpD.systemPrompt, fpA.systemPrompt, 'I7 只改工具不影响 systemPrompt 指纹')
+  const fpE = mod.fingerprintAssembly({
+    systemPrompt: 'sys A', selectedTools: ['read', 'bash'],
+    toolSnippets: { bash: 'Run a command', read: 'Read a file' },
+  })
+  eq(fpE, fpA, 'I8 toolSnippets 键顺序不影响指纹')
+}
+
+if (extensionModule !== null) {
+  const h = {}
+  extensionModule.default({ on: (name, fn) => { h[name] = fn }, registerCommand: () => {} })
+  fs.writeFileSync(guardFile, JSON.stringify({ enabled: true, targetRatio: 0.5, keepRecentTurns: 2, keepRecentMessages: 20 }), 'utf8')
+  const options = { sections: {}, selectedTools: ['read', 'bash'], toolSnippets: { read: 'Read a file', bash: 'Run a command' } }
+  await h.before_agent_start({ systemPrompt: 'superpi test system prompt', systemPromptOptions: options }, {})
+  const out = await h.context({ messages: manyTurns }, { model: { contextWindow: windowTokens } })
+  ok(out !== null && Array.isArray(out.messages), 'I9 超限时裁剪（写日志的前提）')
+  const rows = fs.readFileSync(resolveGuardLogPath({ env }), 'utf8').split('\n').filter(Boolean)
+  const last = JSON.parse(rows[rows.length - 1])
+  ok(last.assemblyFingerprint !== undefined, 'I10 观测日志含 assemblyFingerprint')
+  eq(last.assemblyFingerprint, mod.fingerprintAssembly({
+    systemPrompt: 'superpi test system prompt', selectedTools: options.selectedTools, toolSnippets: options.toolSnippets,
+  }), 'I11 指纹与输入一致')
+}
+
+{
+  const text = renderHygieneBlock({ enabled: true, hygiene: true })
+  ok(text.includes('可复制的命令'), 'I12 hygiene 含「可复制的命令」')
+  ok(text.includes('试过并失败的路'), 'I13 hygiene 含「试过并失败的路」')
+  ok(text.includes('计划 / 待办状态不要写进摘要'), 'I14 hygiene 含「计划状态不进摘要」')
+}
+
 /* ═══════════════════════════════════════ G. 写入时图片限额（tool_result，0.17.0） */
 
 /**

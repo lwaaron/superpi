@@ -39,6 +39,7 @@ import {
   protectedFromIndex,
   applyMeterToOptions,
   breakdownMessages,
+  fingerprintAssembly,
   goalFromMessages,
   limitImagesForWrite,
   imagePlaceholder,
@@ -91,6 +92,8 @@ export default function contextGuard(pi) {
   const modalityCache = { path: '', mtimeMs: 0, size: 0, state: null }
   let lastLoggedAt = 0
   let lastStats = null
+  /** 最近一次 before_agent_start 的装配指纹（0.70.0）；随观测日志一起落盘。 */
+  let lastAssemblyFingerprint = null
   /**
    * 上一轮请求的「仪表素材」（0.15.0）。
    *
@@ -213,7 +216,11 @@ export default function contextGuard(pi) {
             const sessionId = typeof ctx?.sessionManager?.getSessionId === 'function'
               ? String(ctx.sessionManager.getSessionId() ?? '')
               : ''
-            appendGuardLogSync({ ...planned.stats, sessionId })
+            appendGuardLogSync({
+              ...planned.stats,
+              sessionId,
+              ...(lastAssemblyFingerprint === null ? {} : { assemblyFingerprint: lastAssemblyFingerprint }),
+            })
           }
         }
       } else next = normalizeToolHistory(filtered)
@@ -295,6 +302,16 @@ export default function contextGuard(pi) {
 
   pi.on('before_agent_start', (event, _ctx) => {
     try {
+      /**
+       * 装配指纹（0.70.0）：只记 system prompt + 工具声明，排除消息历史。
+       * 在改 sections 之前取 —— 它描述的是 pi 装配出来的那一份（本扩展的 hygiene / meter
+       * 是确定性文本，不构成「装配抖动」的变量）。
+       */
+      lastAssemblyFingerprint = fingerprintAssembly({
+        systemPrompt: event?.systemPrompt,
+        selectedTools: event?.systemPromptOptions?.selectedTools,
+        toolSnippets: event?.systemPromptOptions?.toolSnippets,
+      })
       const settings = readGuardSettingsSync({ cache })
       // ① 行为准则（该怎么做）
       const hygiene = applyHygieneToOptions(event?.systemPromptOptions, settings)
@@ -348,6 +365,7 @@ export default function contextGuard(pi) {
     lastStats = null
     lastMeterSnapshot = null
     lastLoggedAt = 0
+    lastAssemblyFingerprint = null
     // 仪表记忆也必须清：新会话的系统提示是全新的，
     // 留着旧文本会让它误判"已经写过同样内容"而跳过注入。
     resetMeterMemo()
@@ -372,6 +390,9 @@ export default function contextGuard(pi) {
         const lines = []
         lines.push('版本 ' + GUARD_VERSION + ' · ' + (settings.enabled ? '已启用' : '已停用'))
         lines.push('设置文件：' + resolveGuardPath())
+        if (lastAssemblyFingerprint !== null) {
+          lines.push('装配指纹：system ' + lastAssemblyFingerprint.systemPrompt + ' · tools ' + lastAssemblyFingerprint.tools)
+        }
         lines.push('目标预算：窗口的 ' + Math.round(settings.targetRatio * 100) + '% · 保留最近 ' +
           settings.keepRecentTurns + ' 轮 / ' + settings.keepRecentImages + ' 张图')
         if (lastStats !== null) {
