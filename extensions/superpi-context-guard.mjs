@@ -157,6 +157,8 @@ export const DEFAULT_GUARD_SETTINGS = {
   autoRetryOnMalformed: true,
   /** 两次自动重发的最小间隔（毫秒）。 */
   autoRetryCooldownMs: 30000,
+  /** 空转检测（0.69.0）：同一动作/结果反复出现时给模型一次系统提醒。 */
+  runawayGuard: true,
 }
 
 /** 图片被释放后的占位文本。带路径，模型需要时能再 read（可逆）。 */
@@ -643,6 +645,8 @@ export function normalizeGuardSettings(raw) {
    * 足以避免"背靠背重试"，又不至于让用户等太久。
    */
   autoRetryCooldownMs: Math.round(clamp(source.autoRetryCooldownMs, 0, 600000, base.autoRetryCooldownMs)),
+  /** 空转检测（0.69.0）：与其它守卫行为同一份设置文件（一个决策一个真源）。 */
+  runawayGuard: source.runawayGuard === undefined ? base.runawayGuard : source.runawayGuard === true,
 }
 }
 

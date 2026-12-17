@@ -23,5 +23,6 @@
   "timeout": 31,
   "tui-editor": 628,
   "verifier": 110,
-  "model-capabilities": 42
+  "model-capabilities": 42,
+  "runaway-guard": 45
 }

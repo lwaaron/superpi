@@ -34,6 +34,9 @@ export const EXTENSION_FILES = [
   ['rules', 'superpi-rules.ts'],
   ['modalities-module', 'superpi-modalities.mjs'],
   ['context-guard', 'superpi-context-guard.ts'],
+  // 空转检测（0.69.0）：模块必须在扩展之前（扩展顶层 import 它）。
+  ['runaway-guard-module', 'superpi-runaway-guard.mjs'],
+  ['runaway-guard', 'superpi-runaway-guard.ts'],
   ['modalities', 'superpi-modalities.ts'],
   ['turn-recovery', 'superpi-turn-recovery.ts'],
   ['ask-user', 'superpi-ask-user.ts'],
