@@ -150,8 +150,11 @@ try {
   ok(typeof mod.renderShellResult === 'function', 'T12 导出 renderShellResult')
   ok(typeof mod.ShellOutputPreview === 'function', 'T12 导出 ShellOutputPreview')
   ok(typeof mod.shellPreviewRows === 'function', 'T12 导出 shellPreviewRows')
-  eq(mod.MAX_SHELL_PREVIEW_ROWS, 2, 'T12 MAX_SHELL_PREVIEW_ROWS = 2')
+  eq(mod.MAX_PREVIEW_ROWS, 2, 'T12 MAX_PREVIEW_ROWS = 2')
   ok(typeof mod.shellTextOutput === 'function' && typeof mod.stripTruncationFooter === 'function', 'T12 导出文本提取辅助')
+  ok(typeof mod.PreviewCap === 'function', 'T12 导出 PreviewCap')
+  ok(typeof mod.writeContentLineCount === 'function', 'T12 导出 writeContentLineCount')
+  ok(typeof mod.capWriteCallRows === 'function' && typeof mod.capListResultRows === 'function', 'T12 导出裁剪纯函数')
 
   // T11 只 import 两个公开入口（+ 同目录 editor 的时长格式化）
   {
@@ -197,7 +200,17 @@ try {
     eq(ps.renderResult, mod.renderShellResult, 'T16 powershell 同样替换 renderResult')
     eq(ps.renderCall, base.renderCall, 'T16 powershell 保留 renderCall')
 
-    for (const name of ['read', 'write', 'edit', 'grep', 'find', 'ls', 'mcp__srv__tool', 'unknown_tool']) {
+    const writeWrapped = resolver('write', () => base)
+    ok(writeWrapped !== base, 'T17 write 返回包装对象')
+    eq(writeWrapped.renderResult, base.renderResult, 'T17 write 保留 pi 的 renderResult')
+    ok(writeWrapped.renderCall !== base.renderCall && typeof writeWrapped.renderCall === 'function', 'T17 write 包装 renderCall')
+    for (const name of ['grep', 'find', 'ls']) {
+      const wrapped = resolver(name, () => base)
+      ok(wrapped !== base, 'T17 ' + name + ' 返回包装对象')
+      eq(wrapped.renderCall, base.renderCall, 'T17 ' + name + ' 保留 pi 的 renderCall')
+      ok(wrapped.renderResult !== base.renderResult && typeof wrapped.renderResult === 'function', 'T17 ' + name + ' 包装 renderResult')
+    }
+    for (const name of ['read', 'edit', 'mcp__srv__tool', 'unknown_tool']) {
       eq(resolver(name, () => base), base, 'T17 ' + name + ' 原样返回 next() 的同一对象')
     }
     eq(resolver('bash', () => undefined), undefined, 'T18 next() 为 undefined 时原样返回')
@@ -468,6 +481,263 @@ try {
     const narrow = preview.render(20)
     ok(narrow !== first, 'T41 换宽度后缓存失效并重算')
     ok(narrow.length <= 2 && narrow.every(row => plain(row).trim() !== ''), 'T41 重算结果仍 ≤ 2 行')
+  }
+
+  /* ═════════════════════════════════════════════ 0.72.0：write / grep / find / ls 预览上限 */
+
+  const renderersModule = await import(
+    pathToFileURL(path.join(pi.packageDir, 'dist', 'core', 'tools', 'renderers', 'index.js')).href
+  )
+  const baseRenderers = renderersModule.createAllToolRenderers()
+  const ui = { requestRender() {} }
+  const renderTool = (toolName, args, base, result, expanded, width = 80) => {
+    const def = resolvers[0](toolName, () => base)
+    const component = new piIndex.ToolExecutionComponent(
+      toolName,
+      'tc-' + toolName,
+      args,
+      { showImages: false, outputPad: 0 },
+      { renderShell: 'default', ...def },
+      ui,
+      process.cwd(),
+    )
+    component.markExecutionStarted()
+    component.setArgsComplete()
+    component.updateResult(result, false)
+    const collapsed = nonEmpty(rowsOf(component, width))
+    component.setExpanded(expanded)
+    const expandedRows = nonEmpty(rowsOf(component, width))
+    return { collapsed, expandedRows }
+  }
+
+  // T45/T46 write 集成：177 行级别的大文件预览只留调用行 + 首行 + 提示
+  const WRITE_LINES = ['#!/usr/bin/env node', '/**', ' * demo', ...Array.from({ length: 27 }, (_, i) => 'line ' + (i + 4))]
+  {
+    const content = WRITE_LINES.join('\n')
+    const { collapsed, expandedRows } = renderTool(
+      'write',
+      { path: 'demo.mjs', content },
+      baseRenderers.write,
+      { content: [{ type: 'text', text: 'Wrote 30 lines' }], details: {}, isError: false },
+      true,
+    )
+    eq(collapsed.length, 3, 'T45 write 30 行折叠：调用行 + 2 预览行')
+    eq(collapsed[0], 'write demo.mjs', 'T45 write 调用行原样')
+    eq(collapsed[1], '#!/usr/bin/env node', 'T45 write 预览首行')
+    ok(collapsed[2].includes('... (29 more lines, 30 total,') && collapsed[2].includes('to expand'), 'T45 write 提示 N=29 T=30')
+    ok(!collapsed.some(row => row.includes('line 5')), 'T45 write 折叠不显示中间行')
+    ok(WRITE_LINES.every(line => expandedRows.includes(line)), 'T46 write 展开显示全部 30 行')
+  }
+  {
+    const two = renderTool(
+      'write',
+      { path: 'two.mjs', content: 'first\nsecond' },
+      baseRenderers.write,
+      { content: [{ type: 'text', text: 'ok' }], details: {}, isError: false },
+      false,
+    )
+    eq(two.collapsed.join('|'), 'write two.mjs|first|second', 'T46 write 2 行原样显示无提示')
+    const three = renderTool(
+      'write',
+      { path: 'three.mjs', content: 'a\nb\nc' },
+      baseRenderers.write,
+      { content: [{ type: 'text', text: 'ok' }], details: {}, isError: false },
+      false,
+    )
+    ok(three.collapsed.some(row => row.includes('... (2 more lines, 3 total,')), 'T46 write 3 行提示 N=2 T=3')
+    ok(!three.collapsed.some(row => row === 'b'), 'T46 write 3 行不显示第二行')
+  }
+
+  // T47 write 行数口径
+  {
+    eq(mod.writeContentLineCount('a\nb\n'), 2, 'T47 尾部空行剥除')
+    eq(mod.writeContentLineCount('a\r\nb\r\nc'), 3, 'T47 CRLF 计行')
+    eq(mod.writeContentLineCount(''), 0, 'T47 空串 0')
+    eq(mod.writeContentLineCount(null), 0, 'T47 null 0')
+    eq(mod.writeContentLineCount(123), 0, 'T47 非字符串 0')
+    eq(mod.writeContentLineCount('a\n\n'), 1, 'T47 多个尾部空行剥除')
+  }
+
+  // T48 write 单行超长折行：不出 (0 more lines)，最多 2 个视觉行
+  {
+    const { collapsed } = renderTool(
+      'write',
+      { path: 'long.txt', content: 'x'.repeat(200) },
+      baseRenderers.write,
+      { content: [{ type: 'text', text: 'ok' }], details: {}, isError: false },
+      false,
+      40,
+    )
+    ok(!collapsed.some(row => row.includes('more lines')), 'T48 单行超长不出 (0 more lines)')
+    eq(collapsed.length, 3, 'T48 单行超长：调用行 + 2 视觉行')
+  }
+
+  // T49 grep 集成
+  const GREP_LINES = Array.from({ length: 20 }, (_, i) => 'src/file' + (i + 1) + '.ts:' + (i + 1) + ': hit ' + i)
+  {
+    const { collapsed, expandedRows } = renderTool(
+      'grep',
+      { pattern: 'hit', path: 'src' },
+      baseRenderers.grep,
+      { content: [{ type: 'text', text: GREP_LINES.join('\n') }], details: {}, isError: false },
+      true,
+    )
+    eq(collapsed.length, 3, 'T49 grep 20 行折叠：调用行 + 2 预览行')
+    ok(collapsed[0].includes('grep /hit/ in src'), 'T49 grep 调用行原样')
+    eq(collapsed[1], GREP_LINES[0], 'T49 grep 预览首行')
+    ok(collapsed[2].includes('... (19 more lines,') && collapsed[2].includes('to expand'), 'T49 grep 提示 N=19')
+    ok(!collapsed.some(row => row.includes('file2.ts')), 'T49 grep 折叠不显示中间行')
+    eq(expandedRows.filter(row => row.startsWith('src/file')).length, 20, 'T49 grep 展开显示全部 20 行')
+  }
+
+  // T51 grep 告警保留
+  {
+    const { collapsed } = renderTool(
+      'grep',
+      { pattern: 'hit', path: 'src' },
+      baseRenderers.grep,
+      { content: [{ type: 'text', text: GREP_LINES.join('\n') }], details: { matchLimitReached: 50 }, isError: false },
+      false,
+    )
+    ok(collapsed.some(row => row === '[Truncated: 50 matches limit]'), 'T51 grep 告警行保留')
+    eq(collapsed.length, 4, 'T51 grep 折叠：调用行 + 2 预览行 + 告警')
+  }
+
+  // T50 find / ls 集成
+  {
+    const findLines = Array.from({ length: 5 }, (_, i) => 'dir/file' + i + '.ts')
+    const fr = renderTool(
+      'find',
+      { pattern: '*.ts', path: '.' },
+      baseRenderers.find,
+      { content: [{ type: 'text', text: findLines.join('\n') }], details: {}, isError: false },
+      true,
+    )
+    ok(fr.collapsed.some(row => row.includes('... (4 more lines,')), 'T50 find 提示 N=4')
+    eq(fr.collapsed.filter(row => row.startsWith('dir/file')).length, 1, 'T50 find 折叠只留首行')
+    eq(fr.expandedRows.filter(row => row.startsWith('dir/file')).length, 5, 'T50 find 展开全部 5 行')
+
+    const lsLines = ['a.txt', 'b.txt', 'c.txt', 'd.txt']
+    const lr = renderTool(
+      'ls',
+      { path: '.' },
+      baseRenderers.ls,
+      { content: [{ type: 'text', text: lsLines.join('\n') }], details: {}, isError: false },
+      true,
+    )
+    ok(lr.collapsed.some(row => row.includes('... (3 more lines,')), 'T50 ls 提示 N=3')
+    eq(lr.collapsed.filter(row => row === 'a.txt').length, 1, 'T50 ls 折叠只留首行')
+    eq(lr.expandedRows.filter(row => lsLines.includes(row)).length, 4, 'T50 ls 展开全部 4 行')
+  }
+
+  // T52 列表 ≤2 行原样、空结果不产生预览
+  {
+    const lr2 = renderTool(
+      'ls',
+      { path: '.' },
+      baseRenderers.ls,
+      { content: [{ type: 'text', text: 'a.txt\nb.txt' }], details: {}, isError: false },
+      false,
+    )
+    eq(lr2.collapsed.join('|'), 'ls .|a.txt|b.txt', 'T52 列表 2 行原样显示无提示')
+    const empty = renderTool(
+      'ls',
+      { path: '.' },
+      baseRenderers.ls,
+      { content: [], details: {}, isError: false },
+      false,
+    )
+    ok(empty.collapsed.length <= 1, 'T52 空结果不产生预览')
+  }
+
+  // T53/T54/T55 纯函数：单行折行、提示截断、警告保留
+  {
+    const hint = n => 'H' + n
+    const small = ['write x', '', 'a', 'b']
+    eq(JSON.stringify(mod.capWriteCallRows(small, 80, 2, hint)), JSON.stringify(small), 'T55 write ≤2 行原样')
+    const big = ['write x', '', 'a', 'b', 'c', '... (7 more lines, 10 total,  to expand)']
+    eq(
+      JSON.stringify(mod.capWriteCallRows(big, 80, 10, hint)),
+      JSON.stringify(['write x', '', 'a', 'H9']),
+      'T55 write 裁剪为首行 + H(总逻辑行-1)',
+    )
+    const listRows = ['', 'l1', 'l2', 'l3', '... (17 more lines,  to expand)', '[Truncated: 5 results limit]']
+    eq(
+      JSON.stringify(mod.capListResultRows(listRows, 80, 20, hint)),
+      JSON.stringify(['', 'l1', 'H19', '[Truncated: 5 results limit]']),
+      'T55 list 裁剪保留告警并重算 N',
+    )
+    const listSmall = ['', 'l1', 'l2']
+    eq(JSON.stringify(mod.capListResultRows(listSmall, 80, 2, hint)), JSON.stringify(listSmall), 'T55 list ≤2 行原样')
+    const longRows = ['', 'p1', 'p2', 'p3']
+    eq(
+      JSON.stringify(mod.capListResultRows(longRows, 80, 1, hint)),
+      JSON.stringify(['', 'p1', 'p2']),
+      'T53 单行折行取前 2 视觉行且无提示',
+    )
+    const narrowHint = mod.capListResultRows(
+      ['', 'l1', 'l2', 'l3', '... (7 more lines,  ctrl+o to expand)'],
+      16,
+      10,
+      hidden => '... (' + hidden + ' more lines,  ctrl+o to expand)',
+    )
+    ok(plain(narrowHint[2]).length <= 16, 'T54 提示按宽度截断')
+    ok(narrowHint.length === 3, 'T54 裁剪后仍 3 行（前导空行 + 内容 + 提示）')
+    ok(plain(narrowHint[2]).startsWith('... (9'), 'T54 截断的提示文案以重算后的 N=9 开头')
+    ok(!/l2|l3/.test(narrowHint.join('\n')), 'T54 中间行被裁掉')
+  }
+
+  // T56 PreviewCap 缓存与 invalidate 透传
+  {
+    let renders = 0
+    let invalidated = 0
+    const cap = new mod.PreviewCap()
+    cap.inner = {
+      render: width => {
+        renders += 1
+        return ['a'.repeat(width)]
+      },
+      invalidate() {
+        invalidated += 1
+      },
+    }
+    cap.clip = rows => rows
+    const first = cap.render(10)
+    eq(cap.render(10), first, 'T56 同宽度命中缓存（同一数组引用）')
+    eq(renders, 1, 'T56 内层只渲染一次')
+    cap.render(20)
+    eq(renders, 2, 'T56 换宽度重算')
+    cap.invalidate()
+    eq(invalidated, 1, 'T56 invalidate 透传内层')
+  }
+
+  // T57/T58 包装器复用：二次调用复用 PreviewCap、内层实例继续透传；展开态解除裁剪
+  {
+    let created = 0
+    const base = {
+      renderCall: (args, theme, ctx) => {
+        if (!ctx.lastComponent) {
+          created += 1
+          return { render: () => ['write x', '', 'a', 'b', 'c'], invalidate() {} }
+        }
+        return ctx.lastComponent
+      },
+      renderResult: () => ({}),
+    }
+    const def = resolvers[0]('write', () => base)
+    const theme = makeTheme()
+    const args = { path: 'x', content: 'a\nb\nc' }
+    const first = def.renderCall(args, theme, makeContext({ args }))
+    const inner = first.inner
+    const second = def.renderCall(args, theme, makeContext({ args, lastComponent: first }))
+    ok(second === first, 'T57 二次调用复用同一个 PreviewCap')
+    eq(second.inner, inner, 'T57 内层组件实例继续透传给 pi renderer')
+    eq(created, 1, 'T57 内层只创建一次')
+    eq(second.clip === null, false, 'T57 折叠态有裁剪函数')
+
+    const expandedDef = def.renderCall(args, theme, makeContext({ args, expanded: true }))
+    eq(expandedDef.clip, null, 'T58 展开态 clip 为 null')
+    eq(expandedDef.render(80).length, 5, 'T58 展开态原样返回内层行')
   }
 
   /* ═════════════════════════════════════════════ 装载与登记 */

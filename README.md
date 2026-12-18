@@ -300,7 +300,7 @@ pwsh -NoProfile -File .\tools\standalone-verify.ps1 -Keep      # 保留临时目
 | 写入保护 | 在 `write` 和 `edit` 执行前检查路径和新文本。完成的大写入与明确拦截的调用转成普通文本证据，供模型依据文件路径和错误诊断接续。原始调用和结果均保存在会话记录里。 |
 | 主动询问 | Agent 通过 `ask_user` 请求必要信息或决策。选择和自由输入都能回到当前任务。 |
 | 验收与代码审查 | `verify` 记录命令退出结果及对应的源码，`review_changes` 审查正确性和测试覆盖。用 `/superpi-task` 查验收进度，用 `/superpi-integrity` 查写入拦截。 |
-| 命令行窗口 | 命令行不检查上游新版本，也不显示 `Update Available` / `Changelog` 提示（基线固定 1.5.2，不再从上游升级）。`bash` / `powershell` 工具结果折叠预览最多两行（折叠提示 + 最后一行），中间过程默认折叠，`ctrl+o` 展开完整输出。 |
+| 命令行窗口 | 命令行不检查上游新版本，也不显示 `Update Available` / `Changelog` 提示（基线固定 1.5.2，不再从上游升级）。工具结果折叠预览最多两行（含 `bash`/`powershell`、`write`、`grep`/`find`/`ls`：折叠提示 + 一行内容），中间过程默认折叠，`ctrl+o` 展开完整输出。 |
 
 详细契约、已知差异和版本记录见[两端能力对齐](docs/parity.md)。
 

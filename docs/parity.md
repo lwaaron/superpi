@@ -597,21 +597,23 @@ pi 只提供 `SYSTEM.md`（整份替换）、`APPEND_SYSTEM.md`（静态文件�
 
 0.49.0 加入可跨进程复现的持久队列基准，在工作进程退出、租约到期和消费者重试后核对持久状态。独立评分可在本地无网容器运行，候选工作区以只读快照提供。权限探针用实际的 Pi 工具分别验证项目内操作、评分器不可见和运行时目录不可写。报告保留验收项耗时、已观察的用量与用户消息。
 
-## 5.11 命令行窗口：上游更新提示与 shell 输出预览（0.71.0）
+## 5.11 命令行窗口：上游更新提示与工具输出预览（0.71.0 起，0.72.0 扩至全部工具预览块）
 
 用户 2026-12-18 截图两条（验收标准：`docs/acceptance-tui-output.md`）：
 
 | 行为 | 命令行 TUI | 面板 | 验证 |
 | --- | --- | --- | --- |
 | 上游新版本提示（`Update Available` + `Changelog: https://pi.dev/changelog`） | **不显示**：`src/superpi-cli.mjs` 在加载 pi 入口前设 `PI_SKIP_VERSION_CHECK=1`（官方环境变量，显式非空值保留）。pi 的 `showNewVersionNotification()` 无单独隐藏 Changelog 行的扩展点；基线固定 1.5.2 不再从上游升级，`Run SuperPi update` 属错误指引，故按官方配置面整块关闭 | 不涉及（RPC 模式不执行版本检查） | `test/tui-chrome.mjs` T01–T10 |
-| shell 输出折叠预览 | **最多 2 个视觉行**：超出时为 `... (N earlier lines, ctrl+o to expand)` + 最后 1 行；≤2 行原样；`ctrl+o` 展开显示全部。保留 `toolOutput` 颜色、`Spacer`、`Took/Elapsed` 计时、截断告警、`fullOutputPath` 尾剥离、图片回退、ANSI/控制字符清理 | 不涉及（面板有自己的过程流） | `test/tui-chrome.mjs` T11–T44 |
+| shell 输出折叠预览（`bash` / `powershell`） | **最多 2 个视觉行**：超出时为 `... (N earlier lines, ctrl+o to expand)` + 最后 1 行；≤2 行原样；`ctrl+o` 展开显示全部。保留 `toolOutput` 颜色、`Spacer`、`Took/Elapsed` 计时、截断告警、`fullOutputPath` 尾剥离、图片回退、ANSI/控制字符清理 | 不涉及（面板有自己的过程流） | `test/tui-chrome.mjs` T22–T41 |
+| `write` / `grep` / `find` / `ls` 折叠预览（0.72.0） | **同样最多 2 个视觉行**：超出时为 `... (N more lines, ctrl+o to expand)`（write 带 `, T total`）+ 第 1 个内容视觉行；≤2 行原样；告警 `[Truncated: …]` 保留；`ctrl+o` 展开完整。实现为给 pi 原 renderer 产出套 `PreviewCap` 外包装（保留语法高亮/缓存/告警），不重写 renderer | 不涉及 | `test/tui-chrome.mjs` T45–T58 |
 
-归属：`extensions/superpi-tui-output.ts`（TUI-only，`EXTENSION_FILES` 标 `tuiOnly: true`，RPC 的 `--extension` 清单按该标记排除；不再硬编码 `label !== 'editor'`）。只覆盖 `bash` / `powershell` 的 `renderResult`，其它工具原样透传 `next()`，`renderCall` 仍由 pi 画。不改 pi 任何文件。
+归属：`extensions/superpi-tui-output.ts`（TUI-only，`EXTENSION_FILES` 标 `tuiOnly: true`，RPC 的 `--extension` 清单按该标记排除；不再硬编码 `label !== 'editor'`）。`bash`/`powershell` 换 `renderResult`；`write` 包装 `renderCall`；`grep`/`find`/`ls` 包装 `renderResult`；`read` / `edit` 与其它工具原样透传 `next()`。不改 pi 任何文件。
 
 ## 6. 变更记录
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-18 | 0.72.0 | **真机复核后的补齐：`write` / `grep` / `find` / `ls` 也受「折叠预览最多两行」约束**。用户重开窗口反馈「好像没啥变动」：真机确认 `PI_SKIP_VERSION_CHECK` 生效（无 Update Available）、bash 已从 6 行缩成 2 行，但同屏 `write` 绿块仍是 10 行文件预览 + `... (167 more lines, 177 total, ctrl+o to expand)`（0.71.0 只覆盖 shell）。`extensions/superpi-tui-output.ts` 新增 `PreviewCap` 外包装 + `capWriteCallRows` / `capListResultRows` / `writeContentLineCount`：`write` 包装 `renderCall`（保留语法高亮/调用标题），`grep`/`find`/`ls` 包装 `renderResult`（保留 `[Truncated: …]` 告警与 `toolOutput` 颜色），折叠态预览区 ≤2 视觉行（1 行内容 + 1 行提示），展开态不截断；`read`/`edit`/MCP/未知工具仍原样透传。门禁 `tui-chrome` 98 → 161；验收标准 `docs/acceptance-tui-output.md` 同步 S3–S7/S11 与 T45–T62。 |
 | 2026-12-18 | 0.71.0 | **命令行窗口两条外观修正**。① 上游版本检查关闭：`src/superpi-cli.mjs` 在加载 pi 入口前设官方环境变量 `PI_SKIP_VERSION_CHECK=1`（显式非空值保留）。pi 的 `showNewVersionNotification()` 无条件画 `Changelog: https://pi.dev/changelog` 且没有单独隐藏该行的扩展点；基线固定 1.5.2 不再从上游升级，整块 `Update Available` 通知（含 Changelog 行）不再出现。② shell 输出预览最多两行：新 TUI-only 扩展 `extensions/superpi-tui-output.ts` 用官方 `pi.registerToolRenderer` 只替换 `bash` / `powershell` 的 `renderResult` —— 折叠态总视觉行数 ≤2（折叠提示 + 最后 1 行），≤2 行原样，`ctrl+o` 展开完整；保留颜色/计时/截断告警/尾剥离/图片回退/文本清理，`renderCall` 与其它工具原样。`EXTENSION_FILES` 新增 `tuiOnly` 标记（editor 同标），`rpcExtensionArgs` 与 `engineering-bench` 按标记排除。新门禁 `test/tui-chrome.mjs` 98 项；验收标准 `docs/acceptance-tui-output.md`。 |
 | 2026-12-17 | 0.65.0 | **账本结构成为门禁可校验的事实**。0.64.0 之前在 §0 加了第六种状态「刻意不建」、新增 §0.1 账本，但 `test/parity.mjs` 完全不知道它们 —— 同一次编辑把 `## 1. RPC 命令矩阵（33 条）` 整个吞掉、在来源行后留下两行断裂碎片，`node test/parity.mjs` 仍 `PASS (105 checks)` 退出码 0（一次可复现的假绿）。修法在门禁层而非文档层：新增 §10 七组判据 L1–L7（标题骨架唯一 / 声明与状态表集合双向相等 / §1 来源行恰好一条且完整 + 无「条）」残片 + 来源行全角括号配平 / 登记表四列非空且判据列含可复核事实 / 反空转四条下限 / §0.1 内不许留未完成标记），parity 105 → **128**；四类损坏注入负向验证全部被拦下且篡改后 sha256 恢复一致。文档层按行复原，差异只剩预期新增。第 ①③ 条原文不可复核，处置见 §0.1 的来源说明与 `docs/acceptance-deliberate-nonbuild.md`。 |
 | 2026-12-17 | 0.66.0 | **消除基线矛盾 + 把账本空洞结构性归零**。①**基线矛盾**：§0 末段原写「§1–§5 的 `client.js:NNN` 是 **0.8.1 的实时坐标**（基线见第 3 行）」，而第 3 行写 `superpi 0.19.0` —— 两者互斥。实测抽查 `client.js:5608`、`client.js:5080`、`index.js:809` 三处**全部指向无关代码**（0.8.1 时 `client.js` 6275 行，今 7828 行），故两种声明都已过期。修法刻意**不是**把 0.19.0 换成 0.8.1（那只是用一个旧数字替换另一个旧数字），而是取消「行号可信」这个前提：第 3 行只声明上游 pi 基线、不声明本插件版本（唯一真源 `package.json`），§0 末段改为「全部行号是写作当时坐标，跨版本定位一律用符号名」。②**账本空洞**：§0.1 删掉「待补登记：原文未落盘」整节（它是备忘录，不是账本；登记定义是四项齐备、缺项即未登记），改为「来源与处置」：写明原文不可复核的完整证据链（`~/.workbuddy/projects/` 被权限硬拒绝、Editroom 记忆不含这三条、全仓与 git 历史皆无），并按四项格式**重新推导**登记第 2 条（自建网络监听）与第 3 条（会话撤销 / 回滚）—— 判据均可在源码直接复核，不冒充原文。③**门禁同步**：L6 从「保护待补节」改为「§0.1 内不许出现待补 / 原文丢失 / 待确认类未完成标记」+「必须写明重新推导来源」，空洞从此不可能再长回来。0 |

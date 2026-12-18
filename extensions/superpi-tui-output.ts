@@ -1,25 +1,33 @@
 /**
- * superpi-tui-output —— 命令行窗口（pi TUI）的工具输出预览策略（0.71.0）。
+ * superpi-tui-output —— 命令行窗口（pi TUI）的工具输出预览策略（0.71.0，0.72.0 扩展）。
  *
- * 需求（用户 2026-12-18 截图批注）：bash 工具结果那块绿色背景的输出预览
- * 「最多保留两行，中间过程默认不显示」。pi 的折叠预览固定 5 个视觉行
- * （`BASH_PREVIEW_LINES = 5`）+ 1 行折叠提示 = 6 行，且没有任何设置项可调。
+ * 需求（用户 2026-12-18 截图批注）：绿色背景的工具输出块「最多保留两行，中间过程默认不显示」。
+ * pi 的折叠预览各自写死行数且没有任何设置项可调：
+ *   · `bash` / `powershell`：5 个视觉行 + 1 行折叠提示 = 6 行（`BASH_PREVIEW_LINES = 5`）
+ *   · `write`：`renderCall` 里预览文件内容前 10 行 + `... (N more lines, T total, …)`
+ *   · `grep` 15 行 / `find` 20 行 / `ls` 20 行的结果预览（`renderResult`）
+ * 0.71.0 只覆盖了 shell 输出；真机复核发现同一屏里 `write` 的绿块仍是 10 行，0.72.0 起
+ * 全部带折叠预览的内置工具走同一个「预览区最多 2 个视觉行」上限（`MAX_PREVIEW_ROWS = 2`）。
  *
  * 做法：**走 pi 官方扩展点 `pi.registerToolRenderer(resolver)`**
- *（docs/extensions.md：「Choose how calls to any tool are drawn」），只替换
- * `bash` / `powershell` 的结果渲染器，其余工具原样返回 `next()`。不改 pi 任何文件，
- * 不碰 node_modules，不重写 `renderCall`（`$ cmd` / `PS> cmd` 与计时起点仍由 pi 画）。
+ *（docs/extensions.md：「Choose how calls to any tool are drawn」）：
+ *   · `bash` / `powershell`：换 `renderResult`（自己画输出与提示，见 `renderShellResult`）
+ *   · `write` / `grep` / `find` / `ls`：给 pi 原 renderer 的产出套一层 `PreviewCap`
+ *     外包装组件（保留语法高亮、告警、缓存、展开态），只裁剪折叠态的预览行
+ *   · 其余工具（`read` / `edit` / MCP / 未知）原样透传 `next()`
+ * 不改 pi 任何文件，不碰 node_modules。
  *
- * 折叠态规则（`MAX_SHELL_PREVIEW_ROWS = 2`，总视觉行数封顶）：
- *   · 输出 ≤ 2 个视觉行 → 原样显示（不出现提示行）
- *   · 输出 > 2 个视觉行 → 第 1 行是 `... (N earlier lines, ctrl+o to expand)`，
- *     第 2 行是**最后一个视觉行**（N = 总视觉行数 − 1）
- * 展开态（`ctrl+o`，`options.expanded === true`）不截断：全部输出照旧显示。
+ * 折叠态规则（预览区不含调用标题行 / 告警行 / 计时行）：
+ *   · 预览 ≤ 2 个视觉行 → 原样显示（不出现提示行）
+ *   · 超出 → 第 1 行是各自的折叠提示（shell：`... (N earlier lines, …)`；
+ *     write：`... (N more lines, T total, …)`；grep/find/ls：`... (N more lines, …)`），
+ *     第 2 行是内容：shell 取**最后一个**视觉行（结论），其余取**第一个**视觉行。
+ * 展开态（`ctrl+o`，`expanded === true`）不截断：全部输出照旧显示。
  *
- * 其余行为逐项保留 pi 原生 `createShellRenderers` 的口径（少一项都算能力退化）：
- * 每行 `toolOutput` 主题色、`Spacer(1)`、`Took` / `Elapsed` 计时、截断告警
- * （`[Full output: …]` / `[Truncated: …]`）、`fullOutputPath` 尾部回显先剥离再预览、
- * 图片回退文本、ANSI 序列剥离、二进制控制字符清理、`\r` 移除。
+ * 其余行为逐项保留 pi 原生渲染的口径（少一项都算能力退化）：`toolOutput` 主题色、
+ * `Spacer(1)`、`Took` / `Elapsed` 计时、截断告警（`[Full output: …]` / `[Truncated: …]`）、
+ * `fullOutputPath` 尾部回显先剥离再预览、图片回退文本、ANSI/二进制控制字符/`\r` 清理、
+ * write 的调用标题与语法高亮、list 工具的 `[Truncated: …]` 告警。
  *
  * 只 import 两个官方公开入口：`@earendil-works/pi-coding-agent` /
  * `@earendil-works/pi-tui`（不引用 dist 内部路径）。TUI-only：进 `EXTENSION_FILES`
@@ -39,8 +47,8 @@ import {
 } from '@earendil-works/pi-tui'
 import { formatRunDuration } from './superpi-editor.ts'
 
-/** 折叠态 shell 输出预览最多占用的视觉行数（含折叠提示行）。 */
-export const MAX_SHELL_PREVIEW_ROWS = 2
+/** 折叠态工具预览区最多占用的视觉行数（含折叠提示行；不含调用标题行/告警/计时）。 */
+export const MAX_PREVIEW_ROWS = 2
 
 /** 二进制/控制字符清理：口径同 pi 的 `sanitizeBinaryOutput`（保留 \t \n \r）。 */
 const BINARY_CONTROL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFF9-\uFFFB]/g
@@ -204,7 +212,7 @@ export function renderShellResult(result: any, options: any, theme: any, context
       component.addChild(
         new ShellOutputPreview(
           styledOutput,
-          MAX_SHELL_PREVIEW_ROWS,
+          MAX_PREVIEW_ROWS,
           (hidden) =>
             theme.fg('muted', `... (${hidden} earlier lines,`) +
             ` ${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`,
@@ -234,19 +242,220 @@ export function renderShellResult(result: any, options: any, theme: any, context
   return component
 }
 
+/* ------------------------------------------- 其它工具的折叠预览上限（0.72.0） */
+
+function str(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (value == null) return ''
+  return null
+}
+
+const plainRow = (row: string): string => stripTerminalSequences(row).trim()
+
+const isExpandHintRow = (row: string): boolean => {
+  const text = plainRow(row)
+  return text.startsWith('... (') && text.includes('to expand')
+}
+
+/** write 的折叠提示，文案与 pi 的 `formatWriteCall` 一致（`N more lines, T total,`）。 */
+function writePreviewHint(theme: any, hidden: number, totalLines: number): string {
+  return (
+    theme.fg('muted', `... (${hidden} more lines, ${totalLines} total,`) +
+    ` ${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`
+  )
+}
+
+/** grep / find / ls 的折叠提示，文案与 pi 的 `format*Result` 一致（`N more lines,`）。 */
+function listPreviewHint(theme: any, hidden: number): string {
+  return (
+    theme.fg('muted', `... (${hidden} more lines,`) +
+    ` ${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`
+  )
+}
+
 /**
- * 扩展入口：注册 resolver。只认 `bash` / `powershell`，其余（含未注册工具）原样
- * 透传 `next()`（同一引用，不重建、不吞下一位扩展的结果）。API 不在时静默跳过，
- * 绝不让 pi 起不来。
+ * write 的 `args.content` 总逻辑行数：口径同 pi 的 `formatWriteCall`
+ *（`normalizeDisplayText` 去 `\r` + `trimTrailingEmptyLines` 去尾部空行）。
+ * 非字符串（pi 视为无效参数）与空串 → 0。
+ */
+export function writeContentLineCount(content: unknown): number {
+  const value = str(content)
+  if (value === null || value === '') return 0
+  const lines = value.replace(/\r/g, '').split('\n')
+  let end = lines.length
+  while (end > 0 && lines[end - 1] === '') end -= 1
+  return end
+}
+
+/**
+ * write 折叠态裁剪（纯函数）：`rows` 来自 pi `renderCall` 的渲染结果
+ *（调用标题行、空行、内容前 10 行、可选的 pi 自己的提示）。
+ * 预算：调用标题行之后的内容预览最多 `MAX_PREVIEW_ROWS` 个视觉行（含提示行）。
+ *   · 内容预览 ≤ 2 行 → 原样返回
+ *   · 内容预览 > 2 行 → 调用标题 + 空行 + 第 1 个内容视觉行 + 自己的提示
+ *     （hidden = 总逻辑行 − 1，total = 总逻辑行）
+ *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 2 个视觉行，不编造 `(0 more lines)`
+ */
+export function capWriteCallRows(
+  rows: string[],
+  width: number,
+  totalLines: number,
+  formatHint: (hidden: number) => string,
+): string[] {
+  if (!Array.isArray(rows) || rows.length === 0 || totalLines <= 0) return rows
+  const blank = rows.findIndex(row => plainRow(row) === '')
+  if (blank === -1) return rows
+  const header = rows.slice(0, blank + 1)
+  const preview = rows.slice(blank + 1)
+  if (preview.length <= MAX_PREVIEW_ROWS) return rows
+  if (totalLines <= 1) return [...header, ...preview.slice(0, MAX_PREVIEW_ROWS)]
+  return [...header, preview[0], truncateToWidth(formatHint(totalLines - 1), width, '...')]
+}
+
+/**
+ * grep / find / ls 的折叠态裁剪（纯函数）：`rows` 来自 pi `renderResult` 的渲染结果
+ *（首部空行、最多 15/20 行内容、可选的 pi 提示行、尾部可选告警行 `[Truncated: …]`）。
+ * 预算与 write 相同；告警行属于状态信息，原样保留在预览之后。
+ *   · 内容 ≤ 2 个视觉行 → 原样返回
+ *   · 超出 → 首部空行 + 第 1 个内容视觉行 + 提示（hidden = 总逻辑行 − 1）+ 告警行
+ *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 2 个视觉行，不编造 `(0 more lines)`
+ */
+export function capListResultRows(
+  rows: string[],
+  width: number,
+  totalLines: number,
+  formatHint: (hidden: number) => string,
+): string[] {
+  if (!Array.isArray(rows) || rows.length === 0 || totalLines <= 0) return rows
+  let warnStart = -1
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (plainRow(rows[i]).startsWith('[Truncated: ')) {
+      warnStart = i
+      break
+    }
+  }
+  const warnings = warnStart === -1 ? [] : rows.slice(warnStart)
+  const body = warnStart === -1 ? rows : rows.slice(0, warnStart)
+  let start = 0
+  while (start < body.length && plainRow(body[start]) === '') start += 1
+  let end = body.length
+  while (end > start && isExpandHintRow(body[end - 1])) end -= 1
+  const content = body.slice(start, end)
+  if (content.length <= MAX_PREVIEW_ROWS) return rows
+  const lead = body.slice(0, start)
+  if (totalLines <= 1) return [...lead, ...content.slice(0, MAX_PREVIEW_ROWS), ...warnings]
+  const hint = truncateToWidth(formatHint(totalLines - 1), width, '...')
+  return [...lead, content[0], hint, ...warnings]
+}
+
+/**
+ * 外包装组件：渲染内层（pi 原 renderer 的产出）的原始行，再由 `clip` 裁剪；
+ * `clip === null` 时原样返回（展开态 / 无需裁剪）。
+ * 按宽度缓存渲染结果（每帧每个工具行都会 render），`resetCache()` 由包装器在
+ * 每次调用内层 renderer 后调用 —— 内容更新或展开态切换不会读到旧行。
+ */
+export class PreviewCap {
+  inner: any
+  clip: ((rows: string[], width: number) => string[]) | null = null
+  private cachedWidth: number | undefined
+  private cachedRows: string[] | undefined
+
+  constructor(inner: any = undefined) {
+    this.inner = inner
+  }
+
+  resetCache(): void {
+    this.cachedWidth = undefined
+    this.cachedRows = undefined
+  }
+
+  render(width: number): string[] {
+    if (this.cachedRows === undefined || this.cachedWidth !== width) {
+      const rows: string[] = this.inner?.render?.(width) ?? []
+      this.cachedRows = this.clip ? this.clip(rows, width) : rows
+      this.cachedWidth = width
+    }
+    return this.cachedRows
+  }
+
+  invalidate(): void {
+    this.resetCache()
+    this.inner?.invalidate?.()
+  }
+
+  handleMouse(event: any): any {
+    return this.inner?.handleMouse?.(event)
+  }
+}
+
+function previewCapOf(context: any): PreviewCap {
+  return context?.lastComponent instanceof PreviewCap ? context.lastComponent : new PreviewCap()
+}
+
+function wrapWriteRenderCall(baseRenderCall: any): any {
+  return function renderWriteCallWithPreview(args: any, theme: any, context: any) {
+    const cap = previewCapOf(context)
+    const inner = baseRenderCall(args, theme, { ...context, lastComponent: cap.inner })
+    cap.inner = inner
+    if (context?.expanded) {
+      cap.clip = null
+    } else {
+      const totalLines = writeContentLineCount(args?.content)
+      cap.clip =
+        totalLines > 0
+          ? (rows: string[], width: number) =>
+              capWriteCallRows(rows, width, totalLines, hidden => writePreviewHint(theme, hidden, totalLines))
+          : null
+    }
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapListRenderResult(baseRenderResult: any): any {
+  return function renderListResultWithPreview(result: any, options: any, theme: any, context: any) {
+    const cap = previewCapOf(context)
+    const inner = baseRenderResult(result, options, theme, { ...context, lastComponent: cap.inner })
+    cap.inner = inner
+    if (options?.expanded) {
+      cap.clip = null
+    } else {
+      const output = shellTextOutput(result, context?.showImages ?? true).trim()
+      const totalLines = output === '' ? 0 : output.split('\n').length
+      cap.clip =
+        totalLines > 0
+          ? (rows: string[], width: number) => capListResultRows(rows, width, totalLines, hidden => listPreviewHint(theme, hidden))
+          : null
+    }
+    cap.resetCache()
+    return cap
+  }
+}
+
+/**
+ * 扩展入口：注册 resolver。所有工具先经 `next()` 取 pi 内置渲染器（只调一次），再按工具名决定：
+ *   · `bash` / `powershell` → 换 `renderResult`（shell 输出预览，保留 `renderCall` 与计时起点）
+ *   · `write` → 换 `renderCall`（文件内容预览套 `PreviewCap`，`renderResult` 保留 pi 错误输出）
+ *   · `grep` / `find` / `ls` → 换 `renderResult`（结果预览套 `PreviewCap`，`renderCall` 保留）
+ *   · 其它（`read` / `edit` / MCP / 未注册工具）→ 原样返回 `next()` 的结果（同一引用）
+ * API 不在时静默跳过，绝不让 pi 起不来。
  */
 export default function superpiTuiOutput(pi: any): void {
   if (typeof pi?.registerToolRenderer !== 'function') return
   try {
     pi.registerToolRenderer((toolName: string, next: () => any) => {
-      if (toolName !== 'bash' && toolName !== 'powershell') return next()
       const base = next()
       if (!base) return base
-      return { ...base, renderResult: renderShellResult }
+      if (toolName === 'bash' || toolName === 'powershell') {
+        return { ...base, renderResult: renderShellResult }
+      }
+      if (toolName === 'write' && typeof base.renderCall === 'function') {
+        return { ...base, renderCall: wrapWriteRenderCall(base.renderCall) }
+      }
+      if ((toolName === 'grep' || toolName === 'find' || toolName === 'ls') && typeof base.renderResult === 'function') {
+        return { ...base, renderResult: wrapListRenderResult(base.renderResult) }
+      }
+      return base
     })
   } catch {
     /* pi 的扩展 API 没有该入口或签名变了：不影响启动，预览保持 pi 原样。 */
