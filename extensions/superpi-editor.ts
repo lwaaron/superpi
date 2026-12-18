@@ -60,7 +60,7 @@
 
 import * as piPublicApi from '@earendil-works/pi-coding-agent'
 import { CustomEditor } from '@earendil-works/pi-coding-agent'
-import { getNativeClipboard, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
+import { Container, Spacer, Text, getNativeClipboard, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -523,9 +523,13 @@ export function launchNewSessionWindow(options: {
   }
 }
 
+/** 项目列表的初始选中项语义：first = 第一项（新文件夹）；current = 当前项目行。 */
+export type ProjectSwitchInitial = 'first' | 'current'
+
 /**
  * footer / 编辑器入口动作的纯分发（可注入依赖，供门禁逐条断言）：
- *  - `project` / `switch` / `home` → `runProjectSwitch`（项目列表页面，不再提交 `/new`）
+ *  - `project` / `switch`（左下角项目路径与 ⇄）→ `runProjectSwitch('current')`（光标默认停在当前项目）
+ *  - `home` → `runProjectSwitch('first')`（光标默认停在第一项：选择新的文件夹）
  *  - `settings` → `toggleMenu`
  *  - `new-session` → `launchNewSession`（当前目录新开会话窗口）
  *  - `model` / `thinking` → 提交 pi 自己的 `/model` `/thinking`
@@ -536,12 +540,16 @@ export function dispatchFooterEntry(
   deps: {
     toggleMenu?: () => void
     submit?: (command: string) => void
-    runProjectSwitch?: () => void
+    runProjectSwitch?: (initial: ProjectSwitchInitial) => void
     launchNewSession?: () => void
   } = {},
 ): boolean {
-  if (kind === 'project' || kind === 'switch' || kind === 'home') {
-    deps.runProjectSwitch?.()
+  if (kind === 'project' || kind === 'switch') {
+    deps.runProjectSwitch?.('current')
+    return true
+  }
+  if (kind === 'home') {
+    deps.runProjectSwitch?.('first')
     return true
   }
   if (kind === 'settings') {
@@ -2843,9 +2851,224 @@ export function ensureProjectSession(SessionManager: any, cwd: string): string {
 /**
  * 项目选择列表第一项（用户 2026-12-18 追加）：选择一个新的文件夹作为项目。
  * 文案按用户原文保留中英文；它永远排在项目列表第一项（当前项目紧随其后），
- * 打开列表时按 ↑ 即可停在它上面，回车后输入绝对路径。
+ * 0.74.0 起行首与其它可选项目一样带空心圆 `○ `（由 `buildProjectPickerModel` 拼出）。
  */
 export const NEW_FOLDER_PROJECT_LABEL = '选择新的文件夹 / Select a new folder as the project'
+
+/** 列表行首标记：● = 当前项目；○ = 其它可选项目（含第一项「选择新的文件夹」）。 */
+export const PROJECT_MARK_CURRENT = '● '
+export const PROJECT_MARK_OTHER = '○ '
+
+/** 项目选择器一次最多显示的行数（与 pi 选择器一致）。 */
+export const PROJECT_PICKER_MAX_VISIBLE = 10
+
+export interface ProjectPickerModel {
+  title: string
+  labels: string[]
+  initialIndex: number
+}
+
+/**
+ * 构建项目选择列表模型（纯函数）：
+ *   · 第一项固定是 `○ 选择新的文件夹 / Select a new folder as the project`（也带空心圆）
+ *   · 当前项目 `● ` 置顶，其它项目 `○ `，临时目录保留 `[临时]` 尾缀
+ *   · initial='first'（home 入口）→ 初始选中下标 0（新文件夹）
+ *   · initial='current'（左下角项目路径 / ⇄ 入口）→ 初始选中当前项目那一行；
+ *     当前项目不在列表里时回落 0
+ */
+export function buildProjectPickerModel(
+  projects: any[],
+  currentKey: string,
+  initial: ProjectSwitchInitial = 'first',
+): ProjectPickerModel {
+  const list = Array.isArray(projects) ? projects : []
+  const projectLabels = list.map(project => {
+    const mark = project?.key === currentKey ? PROJECT_MARK_CURRENT : PROJECT_MARK_OTHER
+    const temp = project?.isTemporary ? '  [临时]' : ''
+    return (
+      mark +
+      String(project?.displayPath ?? '') +
+      '   ' +
+      String(project?.sessionCount ?? 0) +
+      ' 个会话' +
+      temp
+    )
+  })
+  const labels = [PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL, ...projectLabels]
+  const currentProjectIndex = initial === 'current' ? list.findIndex(project => project?.key === currentKey) : -1
+  const initialIndex = currentProjectIndex >= 0 ? currentProjectIndex + 1 : 0
+  return { title: '回到项目选择（选中即在那个项目开新会话）', labels, initialIndex }
+}
+
+/**
+ * 项目选择列表组件（0.74.0）：走 pi 公开的 `ctx.ui.custom(factory)`，替代 `ctx.ui.select` ——
+ * 后者固定 `selectedIndex = 0` 且没有初始下标参数，无法做到「home 停在第一项、项目路径停在当前项目」。
+ *
+ * 视觉与 pi 的 `ExtensionSelectorComponent` 一致：上下 `─` 边框（border）、accent + bold 标题、
+ * 选中行 `→ ` 前缀（accent）、非选中行两空格（text）、10 行居中滚动窗口、`(n/total)` 提示、
+ * 底部键位提示。只依赖 pi-tui 公开导出的 `Container` / `Spacer` / `Text` 与注入的
+ * theme / keybindings，不改写 pi 组件私有状态、不导入 dist 内部路径、不改 pi 文件。
+ */
+export class ProjectPickerComponent extends Container {
+  readonly title: string
+  readonly options: string[]
+  selectedIndex: number
+  private listContainer: any
+  private done: (result: number | undefined) => void
+  private finished = false
+  private tui: any
+  private theme: any
+  private keybindings: any
+
+  constructor(
+    model: ProjectPickerModel,
+    done: (result: number | undefined) => void,
+    options: { tui?: any; theme?: any; keybindings?: any } = {},
+  ) {
+    super()
+    this.title = String(model?.title ?? '回到项目选择（选中即在那个项目开新会话）')
+    this.options = Array.isArray(model?.labels) ? model.labels.slice() : []
+    const requested = Math.floor(Number(model?.initialIndex))
+    const clamped = Number.isFinite(requested) ? Math.max(0, Math.min(this.options.length - 1, requested)) : 0
+    this.selectedIndex = this.options.length > 0 ? clamped : -1
+    this.done = typeof done === 'function' ? done : () => {}
+    this.tui = options?.tui
+    this.theme = options?.theme
+    this.keybindings = options?.keybindings
+
+    this.addChild(this.borderLine())
+    this.addChild(new Spacer(1))
+    this.addChild(new Text(this.fg('accent', this.bold(this.title)), 1, 0))
+    this.addChild(new Spacer(1))
+    this.listContainer = new Container()
+    this.addChild(this.listContainer)
+    this.addChild(new Spacer(1))
+    this.addChild(new Text(this.hintText(), 1, 0))
+    this.addChild(new Spacer(1))
+    this.addChild(this.borderLine())
+    this.updateList()
+  }
+
+  private fg(token: string, text: string): string {
+    try {
+      const theme = this.theme
+      if (theme && typeof theme.fg === 'function') {
+        const out = theme.fg(token, text)
+        if (typeof out === 'string') return out
+      }
+    } catch {
+      /* 取色失败原样返回 */
+    }
+    return text
+  }
+
+  private bold(text: string): string {
+    try {
+      const theme = this.theme
+      if (theme && typeof theme.bold === 'function') {
+        const out = theme.bold(text)
+        if (typeof out === 'string') return out
+      }
+    } catch {
+      /* 加粗失败原样返回 */
+    }
+    return text
+  }
+
+  private borderLine(): any {
+    return {
+      render: (width: number) => [this.fg('border', '─'.repeat(Math.max(1, width)))],
+      invalidate: () => {},
+    }
+  }
+
+  private keyLabel(binding: string, fallback: string): string {
+    try {
+      const keys = this.keybindings?.getKeys?.(binding)
+      if (Array.isArray(keys) && keys.length > 0) return keys.join('/')
+    } catch {
+      /* 键位拿不到用默认文案 */
+    }
+    return fallback
+  }
+
+  private hintText(): string {
+    const nav = this.fg('dim', '↑↓') + this.fg('muted', ' navigate')
+    const confirm = this.fg('dim', this.keyLabel('tui.select.confirm', 'enter')) + this.fg('muted', ' select')
+    const cancel = this.fg('dim', this.keyLabel('tui.select.cancel', 'escape/ctrl+c')) + this.fg('muted', ' cancel')
+    return [nav, confirm, cancel].join('  ')
+  }
+
+  private updateList(): void {
+    this.listContainer.clear()
+    const total = this.options.length
+    if (total === 0) return
+    const maxVisible = PROJECT_PICKER_MAX_VISIBLE
+    const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), total - maxVisible))
+    const endIndex = Math.min(startIndex + maxVisible, total)
+    for (let i = startIndex; i < endIndex; i += 1) {
+      const isSelected = i === this.selectedIndex
+      const row = isSelected
+        ? this.fg('accent', '→ ') + this.fg('accent', this.options[i])
+        : '  ' + this.fg('text', this.options[i])
+      this.listContainer.addChild(new Text(row, 1, 0))
+    }
+    if (startIndex > 0 || endIndex < total) {
+      this.listContainer.addChild(new Text(this.fg('muted', `  (${this.selectedIndex + 1}/${total})`), 0, 0))
+    }
+  }
+
+  private matchesBinding(data: string, binding: string): boolean {
+    try {
+      if (this.keybindings && typeof this.keybindings.matches === 'function') {
+        return this.keybindings.matches(data, binding) === true
+      }
+    } catch {
+      /* 回落到 pi-tui 的 matchesKey */
+    }
+    try {
+      return matchesKey(data, binding)
+    } catch {
+      return false
+    }
+  }
+
+  handleInput(data: string): void {
+    if (this.finished || typeof data !== 'string' || data === '') return
+    if (this.options.length === 0) return
+    if (this.matchesBinding(data, 'tui.select.up') || data === 'k') {
+      const next = Math.max(0, this.selectedIndex - 1)
+      if (next !== this.selectedIndex) {
+        this.selectedIndex = next
+        this.updateList()
+        this.tui?.requestRender?.()
+      }
+      return
+    }
+    if (this.matchesBinding(data, 'tui.select.down') || data === 'j') {
+      const next = Math.min(this.options.length - 1, this.selectedIndex + 1)
+      if (next !== this.selectedIndex) {
+        this.selectedIndex = next
+        this.updateList()
+        this.tui?.requestRender?.()
+      }
+      return
+    }
+    if (this.matchesBinding(data, 'tui.select.confirm') || data === '\r' || data === '\n') {
+      this.finish(this.selectedIndex)
+      return
+    }
+    if (this.matchesBinding(data, 'tui.select.cancel')) {
+      this.finish(undefined)
+    }
+  }
+
+  private finish(result: number | undefined): void {
+    if (this.finished) return
+    this.finished = true
+    this.done(result)
+  }
+}
 
 /**
  * 校验用户输入的新项目文件夹路径：必须是绝对路径、存在且是目录。
@@ -2915,17 +3138,20 @@ async function switchToNewFolderVia(
 }
 
 /**
- * 「回到项目选择」：第一项固定是「选择新的文件夹 / Select a new folder as the project」，
- * 其后列出已有项目（当前项目置顶）；选已有项目或输入新文件夹路径，都在那里开新会话。
+ * 「回到项目选择」：第一项固定是 `○ 选择新的文件夹 / Select a new folder as the project`，
+ * 其后列出已有项目（当前项目 `● ` 置顶、其它 `○ `；当前 cwd 若还没有会话文件也补一项
+ * `● … 0 个会话`，保证当前项目项恒存在）；选已有项目或输入新文件夹路径，都在那里开新会话。
  *
- * pi 的 TUI **没有**项目选择页（`/resume` 只有 Current Folder 与 All 两种 scope，
- * All 还是平铺的会话列表），cwd 又是进程启动时定死的。这里用 pi 自己的公开能力拼出来：
- * `SessionManager.listAll()` 枚举 → `ctx.ui.select()` 选（新文件夹走 `ctx.ui.input()`）→
- * `ctx.switchSession()` 换（官方唯一改 cwd 的入口）。不碰 node_modules、不打补丁。
+ * 列表走 pi 公开的 `ctx.ui.custom` + `ProjectPickerComponent`（`ctx.ui.select` 固定从
+ * 首项开始且没有初始下标参数，无法按入口预选）。`options.initial` 决定默认选中项：
+ *   · `'first'`（右下角 home 入口）→ 停在第一项（新文件夹）
+ *   · `'current'`（左下角项目路径 / ⇄ 入口）→ 停在当前项目那一行
+ * 缺省为 `'first'`。
  */
 export async function switchProjectVia(
   ctx: any,
   SessionManager: any,
+  options: { initial?: ProjectSwitchInitial } = {},
 ): Promise<{ switched: boolean; cwd?: string; message?: string }> {
   try {
     if (!SessionManager || typeof SessionManager.listAll !== 'function') {
@@ -2940,20 +3166,30 @@ export async function switchProjectVia(
     const sessions = await SessionManager.listAll()
     const projects = groupProjects(sessions, currentCwd)
     const currentKey = pathComparisonKey(currentCwd)
-    const projectLabels = projects.map(project => {
-      const mark = project.key === currentKey ? '● ' : '○ '
-      const temp = project.isTemporary ? '  [临时]' : ''
-      return mark + project.displayPath + '   ' + project.sessionCount + ' 个会话' + temp
-    })
-    // 新文件夹选项永远第一项（用户 2026-12-18 明确）；列表初始光标在首项，按 ↑ 即可选它。
-    const labels = [NEW_FOLDER_PROJECT_LABEL, ...projectLabels]
-    const choice = await ctx?.ui?.select?.('回到项目选择（选中即在那个项目开新会话）', labels)
-    if (typeof choice !== 'string' || choice === '') return { switched: false }
-    if (choice === NEW_FOLDER_PROJECT_LABEL) {
+    if (currentKey !== '' && !projects.some(project => project.key === currentKey)) {
+      projects.unshift({
+        key: currentKey,
+        cwd: currentCwd,
+        displayPath: shortenHome(currentCwd),
+        sessionCount: 0,
+        isTemporary: isTemporaryProjectPath(currentCwd),
+        lastActivityMs: 0,
+        lastSessionPath: '',
+      })
+    }
+    const model = buildProjectPickerModel(projects, currentKey, options?.initial ?? 'first')
+    if (typeof ctx?.ui?.custom !== 'function') {
+      return { switched: false, message: '当前界面不支持项目选择列表' }
+    }
+    const picked = await ctx.ui.custom(
+      (tui: any, theme: any, keybindings: any, done: (result: number | undefined) => void) =>
+        new ProjectPickerComponent(model, done, { tui, theme, keybindings }),
+    )
+    if (typeof picked !== 'number') return { switched: false }
+    if (picked === 0) {
       return await switchToNewFolderVia(ctx, SessionManager, currentCwd)
     }
-    const projectIndex = projectLabels.indexOf(choice)
-    const target = projectIndex >= 0 ? projects[projectIndex] : undefined
+    const target = projects[picked - 1]
     if (!target) return { switched: false }
     if (target.key === currentKey) return { switched: false, message: '已经在 ' + target.cwd + ' 了' }
     const file = ensureProjectSession(SessionManager, target.cwd)
@@ -2983,9 +3219,9 @@ export default function superpiEditor(pi: any): void {
   /** 一个进程里只装一次 footer：session_switch 会再调 install，重装会叠层。 */
   let footerInstalled = false
 
-  const runProjectSwitch = (ctx: any) => {
+  const runProjectSwitch = (ctx: any, initial: ProjectSwitchInitial = 'first') => {
     const SessionManager = (publicApi() as any)?.SessionManager ?? ctx?.SessionManager
-    void switchProjectVia(ctx, SessionManager).then(result => {
+    void switchProjectVia(ctx, SessionManager, { initial }).then(result => {
       if (result.switched) ctx?.ui?.notify?.('已切换到 ' + String(result.cwd), 'info')
       else if (result.message) ctx?.ui?.notify?.(result.message, result.message.includes('已经在') ? 'info' : 'error')
     })
@@ -3031,7 +3267,7 @@ export default function superpiEditor(pi: any): void {
     dispatchFooterEntry(kind, ctx, {
       toggleMenu: () => liveEditor?.toggleMenu(),
       submit: command => submitCommand(ctx, command),
-      runProjectSwitch: () => runProjectSwitch(ctx),
+      runProjectSwitch: initial => runProjectSwitch(ctx, initial),
       launchNewSession: () => launchNewSession(ctx),
     })
   }
@@ -3113,7 +3349,7 @@ export default function superpiEditor(pi: any): void {
                   return text
                 }
               },
-              switchProject: () => runProjectSwitch(ctx),
+              switchProject: () => runProjectSwitch(ctx, 'current'),
             },
           })
           liveEditor = editor

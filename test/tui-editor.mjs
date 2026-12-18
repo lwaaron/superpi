@@ -110,6 +110,10 @@ const launchNewSessionWindow = extensionModule.launchNewSessionWindow
 const resolvePowerShellExecutable = extensionModule.resolvePowerShellExecutable
 const dispatchFooterEntry = extensionModule.dispatchFooterEntry
 const NEW_FOLDER_PROJECT_LABEL = extensionModule.NEW_FOLDER_PROJECT_LABEL
+const PROJECT_MARK_CURRENT = extensionModule.PROJECT_MARK_CURRENT
+const PROJECT_MARK_OTHER = extensionModule.PROJECT_MARK_OTHER
+const buildProjectPickerModel = extensionModule.buildProjectPickerModel
+const ProjectPickerComponent = extensionModule.ProjectPickerComponent
 const validateNewProjectFolder = extensionModule.validateNewProjectFolder
 const paintPathChips = extensionModule.paintPathChips
 const statusIcon = extensionModule.statusIcon
@@ -2088,20 +2092,23 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
 }
 
 // ⑥b 0.73.0：home → 项目列表；New session → 当前目录新窗口（dispatchFooterEntry 纯分发）
+// 0.74.0：project / switch 传 initial='current'，home 传 initial='first'
 {
-  const calls = { project: 0, launch: 0, menu: 0, submitted: [] }
+  const calls = { project: 0, launch: 0, menu: 0, submitted: [], initial: [] }
   const deps = {
     toggleMenu: () => { calls.menu += 1 },
     submit: command => { calls.submitted.push(command) },
-    runProjectSwitch: () => { calls.project += 1 },
+    runProjectSwitch: initial => { calls.project += 1; calls.initial.push(initial) },
     launchNewSession: () => { calls.launch += 1 },
   }
   ok(dispatchFooterEntry('home', {}, deps), 'E09 home 被处理')
   eq(calls.project, 1, 'E09 home 调用项目切换（项目列表）')
+  eq(calls.initial.at(-1), 'first', 'E09 home 传 initial=first（默认选中第一项：新文件夹）')
   eq(calls.launch, 0, 'E09 home 不再新开会话')
   eq(calls.submitted.join(','), '', 'E09 home 不提交 /new')
   ok(dispatchFooterEntry('project', {}, deps) && dispatchFooterEntry('switch', {}, deps), 'E09 project / switch 仍走项目切换')
   eq(calls.project, 3, 'E09 project / switch / home 共用项目切换')
+  eq(calls.initial.slice(-2).join(','), 'current,current', 'E09 project / switch 传 initial=current（默认选中当前项目）')
   ok(dispatchFooterEntry('new-session', {}, deps), 'E14 new-session 被处理')
   eq(calls.launch, 1, 'E14 New session 调用新窗口启动器')
   eq(calls.submitted.length, 0, 'E14 New session 不提交消息')
@@ -2121,10 +2128,157 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
   resetRunState()
 }
 
-// ⑥c 项目列表：新文件夹选项第一项 + 输入绝对路径进入新项目会话
+// ⑥c-0 0.74.0 项目选择器夹具：走 pi 公开的 ctx.ui.custom，运行真实的 ProjectPickerComponent
+const pickerFakeTui = { renders: 0, requestRender() { this.renders += 1 } }
+const pickerFakeTheme = { fg: (_token, text) => text, bold: text => text }
+const pickerKeybindings = tuiModule.getKeybindings()
+const PICKER_KEY = { up: '\x1b[A', down: '\x1b[B', enter: '\r', esc: '\x1b', ctrlC: '\x03' }
+function makePickerComponent(labels, initialIndex = 0, options = {}) {
+  const results = []
+  const component = new ProjectPickerComponent(
+    { title: options.title ?? '回到项目选择（选中即在那个项目开新会话）', labels, initialIndex },
+    value => { results.push(value) },
+    { tui: options.tui ?? pickerFakeTui, theme: options.theme ?? pickerFakeTheme, keybindings: options.keybindings ?? pickerKeybindings },
+  )
+  return { component, results }
+}
+
+// ⑥c-0b 0.74.0：纯函数 buildProjectPickerModel（第一项圆圈 / 当前实心 / 其它空心 / initialIndex）
 {
   eq(NEW_FOLDER_PROJECT_LABEL, '选择新的文件夹 / Select a new folder as the project', 'E18 新文件夹选项文案与用户原文一致')
+  eq(PROJECT_MARK_CURRENT, '● ', 'E19 实心圆常量')
+  eq(PROJECT_MARK_OTHER, '○ ', 'E19 空心圆常量')
+  const projects = [
+    { key: 'd:\\work\\current', cwd: 'D:\\work\\current', displayPath: 'D:\\work\\current', sessionCount: 3, isTemporary: false },
+    { key: 'd:\\work\\other', cwd: 'D:\\work\\other', displayPath: 'D:\\work\\other', sessionCount: 1, isTemporary: false },
+    { key: 'c:\\temp\\t', cwd: 'C:\\Temp\\t', displayPath: 'C:\\Temp\\t', sessionCount: 2, isTemporary: true },
+  ]
+  const first = buildProjectPickerModel(projects, 'd:\\work\\current', 'first')
+  eq(first.labels[0], PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL, 'E19 第一项 = ○ + 新文件夹文案')
+  eq(first.labels[0], '○ 选择新的文件夹 / Select a new folder as the project', 'E19 第一项精确文案')
+  eq(first.initialIndex, 0, 'E19 first → 下标 0')
+  ok(first.labels[1].startsWith('● '), 'E19 当前项目实心圆')
+  ok(first.labels[1].includes('3 个会话'), 'E19 当前项目会话数保留')
+  ok(first.labels[2].startsWith('○ '), 'E19 其它项目空心圆')
+  ok(first.labels[3].includes('[临时]'), 'E19 临时项目尾缀保留')
+  eq(buildProjectPickerModel(projects, 'd:\\work\\current', 'current').initialIndex, 1, 'E19 current → 当前项目下标（含新文件夹偏移）')
+  eq(buildProjectPickerModel(projects, 'd:\\work\\current').initialIndex, 0, 'E19 缺省 initial 视为 first')
+  eq(buildProjectPickerModel(projects, 'd:\\work\\absent', 'current').initialIndex, 0, 'E19 当前项目不在列表 → 回落 0')
+  eq(buildProjectPickerModel([], 'd:\\work\\current', 'current').labels.length, 1, 'E19 空项目列表仍有第一项')
+}
 
+// ⑥c-0c 0.74.0：ProjectPickerComponent 渲染 / 键位 / 滚动（真 Container + Text + 真默认键位）
+{
+  const labels = [
+    PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL,
+    '● D:\\work\\current   3 个会话',
+    '○ D:\\work\\other   1 个会话',
+  ]
+  {
+    const { component } = makePickerComponent(labels, 1)
+    const rows = component.render(80)
+    const plainRows = rows.map(stripAnsi)
+    eq(plainRows[0], '─'.repeat(80), 'E20 顶部边框占满宽度')
+    eq(plainRows.at(-1), '─'.repeat(80), 'E20 底部边框占满宽度')
+    ok(plainRows.some(row => row.includes('回到项目选择')), 'E20 标题存在')
+    const cursorRows = plainRows.filter(row => row.includes('→ '))
+    eq(cursorRows.length, 1, 'E20 恰好一行有 → 游标')
+    ok(cursorRows[0].includes('● D:\\work\\current'), 'E20 光标行是当前项目行')
+    ok(!cursorRows[0].includes('○ '), 'E20 选中当前项目时不同时出现空心圆')
+    const firstRow = plainRows.find(row => row.includes('选择新的文件夹'))
+    ok(firstRow && firstRow.includes('○ ') && !firstRow.includes('→ '), 'E20 非选中第一项只有空心圆、无游标')
+    const hint = plainRows.find(row => row.includes('navigate'))
+    ok(hint.includes('↑↓ navigate'), 'E20 提示含 ↑↓ navigate')
+    ok(hint.includes('enter select'), 'E20 提示含 enter select')
+    ok(hint.includes('escape/ctrl+c cancel'), 'E20 提示含 escape/ctrl+c cancel')
+    ok(rows.every(row => { const width = tuiModule.visibleWidth(row); return width === 0 || width === 80 }), 'E20 每行非空可见宽度等于 80')
+  }
+  {
+    const tokens = []
+    const theme = { fg: (token, text) => { tokens.push(token); return text }, bold: text => text }
+    const { component } = makePickerComponent(labels, 0, { theme })
+    const rows = component.render(80).map(stripAnsi)
+    const firstRow = rows.find(row => row.includes('选择新的文件夹'))
+    ok(firstRow.includes('→ ') && firstRow.includes('○ '), 'E20 选中第一项时 → 与 ○ 同时出现')
+    ok(tokens.includes('accent') && tokens.includes('text') && tokens.includes('muted') && tokens.includes('border'), 'E20 使用 accent/text/muted/border 主题色')
+  }
+  {
+    const { component, results } = makePickerComponent(labels, 0)
+    eq(component.selectedIndex, 0, 'E21 初始下标 0')
+    component.handleInput(PICKER_KEY.up)
+    eq(component.selectedIndex, 0, 'E21 首项再按上仍为 0（不循环）')
+    component.handleInput(PICKER_KEY.down)
+    eq(component.selectedIndex, 1, 'E21 ↓ 下移到 1')
+    component.handleInput('j')
+    eq(component.selectedIndex, 2, 'E21 j 下移到 2')
+    component.handleInput(PICKER_KEY.down)
+    eq(component.selectedIndex, 2, 'E21 末项再按下仍为末项（不循环）')
+    component.handleInput('k')
+    eq(component.selectedIndex, 1, 'E21 k 上移到 1')
+    component.handleInput('x')
+    eq(component.selectedIndex, 1, 'E21 无关字符不移动')
+    eq(results.length, 0, 'E21 未确认前不调用 done')
+    component.handleInput(PICKER_KEY.enter)
+    eq(results.length, 1, 'E21 回车确认调用 done 恰一次')
+    eq(results[0], 1, 'E21 确认返回当前 selectedIndex')
+    component.handleInput(PICKER_KEY.enter)
+    component.handleInput(PICKER_KEY.esc)
+    eq(results.length, 1, 'E21 结算后继续按键不再调用 done')
+  }
+  {
+    const { component, results } = makePickerComponent(labels, 2)
+    component.handleInput('\n')
+    eq(results.length, 1, 'E21 换行也确认')
+    eq(results[0], 2, 'E21 换行返回当前下标')
+  }
+  {
+    const { component, results } = makePickerComponent(labels, 0)
+    component.handleInput(PICKER_KEY.esc)
+    eq(results.length, 1, 'E21 Esc 取消调用 done 恰一次')
+    eq(results[0], undefined, 'E21 Esc 返回 undefined')
+  }
+  {
+    const { component, results } = makePickerComponent(labels, 0)
+    component.handleInput(PICKER_KEY.ctrlC)
+    eq(results.length, 1, 'E21 Ctrl+C 取消调用 done 恰一次')
+    eq(results[0], undefined, 'E21 Ctrl+C 返回 undefined')
+  }
+  {
+    const many = [PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL]
+    for (let i = 1; i <= 12; i += 1) {
+      many.push((i === 1 ? PROJECT_MARK_CURRENT : PROJECT_MARK_OTHER) + 'D:\\proj\\p' + i + '   1 个会话')
+    }
+    const renderInfo = index => {
+      const { component } = makePickerComponent(many, index)
+      const rows = component.render(80).map(stripAnsi)
+      return {
+        visible: rows.filter(row => row.includes('个会话') || row.includes('选择新的文件夹')).length,
+        text: rows.join('\n'),
+      }
+    }
+    const start = renderInfo(0)
+    eq(start.visible, 10, 'E22 第 1 项只渲染 10 行')
+    ok(start.text.includes('(1/13)'), 'E22 第 1 项显示 (1/13)')
+    ok(start.text.includes('p1 ') && start.text.includes('p9 '), 'E22 第 1 项窗口含 p1..p9')
+    ok(!start.text.includes('p10 '), 'E22 窗口外项目不渲染')
+    const center = renderInfo(8)
+    eq(center.visible, 10, 'E22 中间选中只渲染 10 行')
+    ok(center.text.includes('(9/13)'), 'E22 中间显示 (9/13)')
+    ok(center.text.includes('p3 ') && center.text.includes('p12 '), 'E22 窗口居中（p3..p12）')
+    const end = renderInfo(12)
+    eq(end.visible, 10, 'E22 末项只渲染 10 行')
+    ok(end.text.includes('(13/13)'), 'E22 末项显示 (13/13)')
+    ok(!end.text.includes('选择新的文件夹'), 'E22 末项窗口不含第一项')
+  }
+  {
+    const { component } = makePickerComponent(labels, 1)
+    const text = component.render(80).map(stripAnsi).join('\n')
+    ok(!text.includes('(2/3)'), 'E22 不超过 10 项不显示 (n/total)')
+  }
+}
+
+// ⑥c 项目列表：新文件夹选项第一项 + 输入绝对路径进入新项目会话
+{
   const createdFiles = []
   const madeDirs = []
   const makeDir = name => {
@@ -2152,14 +2306,37 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
   const notifies = []
   let inputs = []
   let currentCwd = 'D:\\work\\current'
-  const makeSwitchCtx = pick => ({
+  const makeSwitchCtx = choose => ({
     sessionManager: { getCwd: () => currentCwd },
     switchSession: async file => { switched.push(file) },
     ui: {
-      select: async (title, labels) => {
-        selected.push({ title, labels })
-        return pick(labels)
-      },
+      custom: async factory => new Promise(resolve => {
+        let settled = false
+        const finish = value => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        const component = factory(pickerFakeTui, pickerFakeTheme, pickerKeybindings, finish)
+        selected.push({
+          title: component.title,
+          labels: component.options.slice(),
+          initialIndex: component.selectedIndex,
+          rows: component.render(80),
+        })
+        const choice = choose({ labels: component.options, initialIndex: component.selectedIndex, title: component.title })
+        if (choice === undefined) {
+          component.handleInput(PICKER_KEY.esc)
+          return
+        }
+        let guard = 0
+        while (component.selectedIndex !== choice && guard < 200) {
+          component.handleInput(component.selectedIndex < choice ? PICKER_KEY.down : PICKER_KEY.up)
+          guard += 1
+        }
+        if (component.selectedIndex !== choice) throw new Error('picker cannot reach choice ' + choice)
+        component.handleInput(PICKER_KEY.enter)
+      }),
       input: async (title, placeholder) => {
         selected.push({ inputTitle: title, placeholder })
         return inputs.shift()
@@ -2169,17 +2346,31 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
   })
   try {
     const sm = fakeSM(defaultSessions)
-    const okResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[2]), sm)
+    const okResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => 2), sm)
     eq(okResult.switched, true, 'E10 选中另一个项目 → switched')
     eq(okResult.cwd, 'D:\\work\\other', 'E10 返回目标项目 cwd')
-    ok(selected[0].title.includes('项目'), 'E10 ui.select 标题是项目列表')
-    eq(selected[0].labels[0], NEW_FOLDER_PROJECT_LABEL, 'E18 新文件夹选项在列表第一个位置')
-    ok(selected[0].labels[1].includes('● '), 'E18 当前项目紧随新文件夹选项（带 ● 标记）')
-    ok(selected[0].labels[2].includes('○ '), 'E18 其它项目按原顺序排列')
+    ok(selected[0].title.includes('项目'), 'E10 选择器标题是项目列表')
+    eq(selected[0].labels[0], PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL, 'E18 新文件夹选项在列表第一个位置（带 ○）')
+    ok(selected[0].labels[1].startsWith('● '), 'E18 当前项目紧随新文件夹选项（带 ● 标记）')
+    ok(selected[0].labels[2].startsWith('○ '), 'E18 其它项目按原顺序排列（带 ○ 标记）')
+    eq(selected[0].initialIndex, 0, 'E23 缺省 initial=first：打开时选中第一项')
     eq(switched.length, 1, 'E10 ctx.switchSession 被调用一次')
     ok(createdFiles.some(file => fs.existsSync(file)), 'E10 目标项目空会话文件已写入')
 
-    const sameResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[1]), sm)
+    // E23 入口默认选中项：current → 当前项目行；first → 第一项
+    await extensionModule.switchProjectVia(makeSwitchCtx(() => undefined), sm, { initial: 'current' })
+    eq(selected.at(-1).initialIndex, 1, 'E23 initial=current 打开时光标在当前项目行（下标 1）')
+    const currentCursorRow = selected.at(-1).rows.map(stripAnsi).find(row => row.includes('→ '))
+    ok(currentCursorRow && currentCursorRow.includes('● D:\\work\\current'), 'E23 当前入口光标行 = 当前项目（●）')
+    await extensionModule.switchProjectVia(makeSwitchCtx(() => undefined), sm, { initial: 'first' })
+    eq(selected.at(-1).initialIndex, 0, 'E23 initial=first 打开时光标在第一项（下标 0）')
+    const firstCursorRow = selected.at(-1).rows.map(stripAnsi).find(row => row.includes('→ '))
+    ok(firstCursorRow && firstCursorRow.includes('○ 选择新的文件夹'), 'E23 home 入口光标行 = 第一项（○）')
+    const sameByEnter = await extensionModule.switchProjectVia(makeSwitchCtx(snap => snap.initialIndex), sm, { initial: 'current' })
+    eq(sameByEnter.switched, false, 'E23 current 入口直接回车选中当前项目不切换')
+    ok(String(sameByEnter.message).includes('已经在'), 'E23 current 入口直接回车给出已经在提示')
+
+    const sameResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => 1), sm)
     eq(sameResult.switched, false, 'E10 选当前项目不切换')
     ok(String(sameResult.message).includes('已经在'), 'E10 选当前项目给出提示')
     const cancelResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => undefined), sm)
@@ -2203,7 +2394,7 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
 
     // 选择第一项 → 输入新文件夹绝对路径 → 进入该文件夹项目的新会话
     inputs = ['"' + target + '"']
-    const newResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    const newResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => 0), sm)
     eq(newResult.switched, true, 'E18 选择新文件夹并输入合法路径 → switched')
     eq(newResult.cwd, path.resolve(target), 'E18 返回规范化的目标文件夹')
     ok(selected.at(-1).inputTitle.includes('绝对路径'), 'E18 弹出输入框要求绝对路径')
@@ -2215,14 +2406,14 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
     const target2 = makeDir('superpi-newproj2-')
     inputs = ['relative\\path', path.join(target2, 'missing'), fileTarget, target2]
     const beforeNotices = notifies.length
-    const loopResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    const loopResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => 0), sm)
     eq(loopResult.switched, true, 'E18 无效输入后重新输入合法路径成功')
     eq(loopResult.cwd, path.resolve(target2), 'E18 进入合法目标文件夹')
     eq(notifies.length - beforeNotices, 3, 'E18 三类无效输入各提示一次错误')
     ok(notifies.slice(beforeNotices).every(item => item.level === 'error'), 'E18 错误提示 level=error')
 
     inputs = []
-    const cancelInput = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    const cancelInput = await extensionModule.switchProjectVia(makeSwitchCtx(() => 0), sm)
     eq(cancelInput.switched, false, 'E18 取消路径输入不切换')
     eq(switched.length, 3, 'E18 取消输入不调用 switchSession')
 
@@ -2230,19 +2421,30 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
     const currentDir = makeDir('superpi-currentproj-')
     currentCwd = currentDir
     inputs = [currentDir]
-    const sameFolder = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    const sameFolder = await extensionModule.switchProjectVia(makeSwitchCtx(() => 0), sm)
     eq(sameFolder.switched, false, 'E18 输入当前项目文件夹不切换')
     ok(String(sameFolder.message).includes('已经在'), 'E18 输入当前项目给出已经在提示')
     currentCwd = 'D:\\work\\current'
 
-    // 没有任何历史项目时仍能选择新文件夹（第一项唯一）
+    // 没有任何历史项目时：第一项仍是带 ○ 的新文件夹选项，并补出当前项目项（● 0 个会话）
     const target3 = makeDir('superpi-newproj3-')
     inputs = [target3]
     const emptySM = fakeSM([])
-    const emptyResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), emptySM)
+    const emptyResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => 0), emptySM, { initial: 'current' })
     eq(emptyResult.switched, true, 'E18 无历史项目时新文件夹选项仍可用')
     eq(emptyResult.cwd, path.resolve(target3), 'E18 无历史项目时进入输入文件夹')
-    eq(selected.filter(entry => entry.labels).at(-1).labels.join('|'), NEW_FOLDER_PROJECT_LABEL, 'E18 无历史项目时列表只有新文件夹选项')
+    const emptySnapshot = selected.filter(entry => entry.labels).at(-1)
+    eq(emptySnapshot.labels[0], PROJECT_MARK_OTHER + NEW_FOLDER_PROJECT_LABEL, 'E18 无历史项目时第一项仍是带 ○ 的新文件夹选项')
+    eq(emptySnapshot.labels.length, 2, 'E18 无历史项目时补出当前项目项')
+    ok(emptySnapshot.labels[1].startsWith('● ') && emptySnapshot.labels[1].includes(currentCwd) && emptySnapshot.labels[1].includes('0 个会话'), 'E18 补出的当前项目项带 ● 与 0 个会话')
+    eq(emptySnapshot.initialIndex, 1, 'E18 无历史项目时 initial=current 仍指向补出的当前项目项')
+
+    // E23 home 入口直接回车 → 进入新文件夹输入流程
+    const target4 = makeDir('superpi-newproj4-')
+    inputs = [target4]
+    const homeEnter = await extensionModule.switchProjectVia(makeSwitchCtx(snap => snap.initialIndex), sm, { initial: 'first' })
+    eq(homeEnter.switched, true, 'E23 home 入口直接回车选中第一项并进入路径输入')
+    eq(homeEnter.cwd, path.resolve(target4), 'E23 home 入口进入输入的目标文件夹')
   } finally {
     for (const file of createdFiles) {
       try { fs.unlinkSync(file) } catch { /* 已删 */ }
@@ -2251,6 +2453,24 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
       try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
     }
   }
+}
+
+// ⑥c-2 0.74.0：结构约束（公开入口 / 不再用 ui.select）
+{
+  const source = fs.readFileSync(path.join(root, 'extensions', 'superpi-editor.ts'), 'utf8')
+  const start = source.indexOf('export async function switchProjectVia')
+  const end = source.indexOf('function publicApi', start)
+  ok(start > 0 && end > start, 'E24 定位 switchProjectVia 源码')
+  const body = source.slice(start, end)
+  ok(/ctx\.ui\.custom\s*\(/.test(body), 'E24 switchProjectVia 走官方 ctx.ui.custom')
+  ok(!/ui\.select\s*\(/.test(body), 'E24 switchProjectVia 不再调用 ui.select')
+  ok(/ProjectPickerComponent/.test(body), 'E24 使用 ProjectPickerComponent')
+  ok(typeof ProjectPickerComponent === 'function', 'E24 导出 ProjectPickerComponent')
+  ok(ProjectPickerComponent.prototype instanceof tuiModule.Container, 'E24 ProjectPickerComponent 继承公开 Container')
+  ok(!/from\s+['"][^'"]*\/dist\//.test(source), 'E24 编辑器扩展不导入 dist 内部路径')
+  ok(!/from\s+['"]@earendil-works\/pi-coding-agent\/dist/.test(source), 'E24 不导入 pi-coding-agent 的 dist 子路径')
+  ok(!/from\s+['"]@earendil-works\/pi-tui\/dist/.test(source), 'E24 不导入 pi-tui 的 dist 子路径')
+  ok(/from '@earendil-works\/pi-tui'/.test(source), 'E24 从 pi-tui 公开入口导入原语')
 }
 
 // ⑥d 0.73.0：New session 启动参数与隐藏宿主异步启动
