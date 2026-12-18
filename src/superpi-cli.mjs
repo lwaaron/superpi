@@ -17,6 +17,18 @@ if (runtime.cliPath === '') {
   }
   const { agentDir, envOverrides } = runtimeSessionOptions({ packageDir: runtime.packageDir })
   Object.assign(process.env, envOverrides)
+  /**
+   * 上游版本检查关闭（0.71.0）。
+   *
+   * pi 1.5.2 是固定基线（已二次开发、不再从上游升级），而 pi 的 `Update Available`
+   * 通知在 `InteractiveMode.showNewVersionNotification()` 里**无条件**带一行
+   * `Changelog: https://pi.dev/changelog` 并提示 `Run SuperPi update` —— 既与
+   * 「不再从上游升级」矛盾，pi 也没有单独隐藏那一行的扩展点。官方开关是环境变量
+   * `PI_SKIP_VERSION_CHECK`（`docs/environment-variables.md`：Disable the pi.dev
+   * latest-version request）：在加载 pi 入口前设好，`checkForNewPiVersion()` 直接返回
+   * undefined，整块通知（含 `Changelog:` 行）不再出现。显式非空值保持原样。
+   */
+  if (!process.env.PI_SKIP_VERSION_CHECK) process.env.PI_SKIP_VERSION_CHECK = '1'
 
   // The Windows launcher uses this when the caller explicitly skips installation.
   const skipSync = process.argv[2] === '--superpi-skip-extension-sync'

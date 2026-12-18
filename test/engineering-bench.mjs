@@ -227,7 +227,7 @@ async function runMetrics(events, observed) {
 }
 
 function comparisonAgents() {
-  const extensionArgs = EXTENSION_FILES.filter(file => file.label !== 'editor' && file.name.endsWith('.ts'))
+  const extensionArgs = EXTENSION_FILES.filter(file => !file.tuiOnly && file.name.endsWith('.ts'))
     .flatMap(file => ['--extension', path.join(root, file.source)])
   const windowsSandbox = process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []
   return [

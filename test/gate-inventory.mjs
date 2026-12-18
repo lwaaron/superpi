@@ -14,7 +14,7 @@ export const SUITE_GATES = Object.freeze([
   'preflight', 'selfcheck', 'client-render', 'css-tokens', 'runtime-resolve', 'config-hot',
   'host-parity', 'session-projects', 'session-lifecycle', 'timeout', 'rules', 'context-guard', 'model-capabilities', 'runaway-guard',
   'modalities', 'turn-verdict', 'text-integrity', 'delivery', 'verifier', 'reliability', 'engineering-bench',
-  'parity', 'tui-editor', 'brand-pi-runtime', 'restart-lib', 'github-sync', 'version',
+  'parity', 'tui-editor', 'tui-chrome', 'brand-pi-runtime', 'restart-lib', 'github-sync', 'version',
 ])
 
 function runGate(name, counted, stream, signal) {

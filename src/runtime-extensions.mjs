@@ -28,7 +28,9 @@ export const EXTENSION_FILES = [
   // 模型能力模块（0.68.0）必须在 context-guard 扩展**之前**：扩展顶层 import 它。
   ['model-capabilities-module', 'superpi-model-capabilities.mjs'],
   ['clipboard-module', 'superpi-clipboard.mjs'],
-  ['editor', 'superpi-editor.ts'],
+  // editor 与 tui-output 是 **TUI-only**（第三个字段 true）：只影响 pi 的交互界面，
+  // RPC 子进程（面板用）不加载它们 —— `rpcExtensionArgs` 按这个标记排除。
+  ['editor', 'superpi-editor.ts', true],
   ['text-integrity', 'superpi-text-integrity.ts'],
   ['rules-module', 'superpi-rules.mjs'],
   ['rules', 'superpi-rules.ts'],
@@ -50,7 +52,12 @@ export const EXTENSION_FILES = [
   ['verifier', 'superpi-verifier.ts'],
   ['session-controls-protocol', 'superpi-session-controls.mjs'],
   ['session-controls', SESSION_CONTROL_FILE],
-].map(([label, name]) => ({ label, name, source: 'extensions/' + name }))
+  // 0.71.0：命令行窗口的 shell 输出预览（最多两行）。TUI-only；它 import
+  // ./superpi-editor.ts 的时长格式化（单一真源），所以排在 editor 之后。
+  ['tui-output', 'superpi-tui-output.ts', true],
+].map(([label, name, tuiOnly]) => ({
+  label, name, source: 'extensions/' + name, ...(tuiOnly === true ? { tuiOnly: true } : {}),
+}))
 
 /** Resolve SuperPi's paths and project them onto the variable names the selected CLI reads. */
 export function runtimeSessionOptions({ packageDir, env = process.env, home = os.homedir(), cwd = process.cwd() } = {}) {
@@ -137,7 +144,7 @@ export function extensionFilesAt(root, dir) {
     const to = readInstalled(target)
     return {
       label: entry.label, source, target, sourceExists: from !== null, targetExists: to !== null,
-      identical: from !== null && to !== null && from.equals(to),
+      identical: from !== null && to !== null && from.equals(to), tuiOnly: entry.tuiOnly === true,
     }
   })
 }
@@ -164,6 +171,6 @@ export function syncExtensionFiles(root, dir) {
 /** Use the same paths as TUI discovery. Pi deduplicates explicit and discovered paths. */
 export function rpcExtensionArgs(root, agentDir) {
   return syncExtensionFiles(root, path.join(agentDir, 'extensions'))
-    .filter(file => file.label !== 'editor' && file.target.endsWith('.ts'))
+    .filter(file => !file.tuiOnly && file.target.endsWith('.ts'))
     .flatMap(file => ['--extension', file.target])
 }

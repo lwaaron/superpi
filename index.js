@@ -83,7 +83,7 @@ const API_PREFIX = '/api/' + PLUGIN_ID
 const MAX_SESSIONS = 8
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 /** GET /contract 里 version 字段的取值：本插件对外的契约版本，与 package.json 解耦。 */
-const CONTRACT_VERSION = '0.70.0'
+const CONTRACT_VERSION = '0.71.0'
 /** 历史会话列表的条数窗口（与 src/session-store.mjs 的 DEFAULT_LIMIT/MAX_LIMIT 一致）。 */
 const HISTORY_DEFAULT_LIMIT = 20
 const HISTORY_MAX_LIMIT = 200
@@ -221,6 +221,8 @@ const SELF_FILES = [
   { rel: 'extensions/superpi-verifier.mjs', runtime: false },
   { rel: 'extensions/superpi-verifier.ts', runtime: false },
   { rel: 'extensions/superpi-editor.ts', runtime: false },
+  // shell 输出预览的折叠上限（0.71.0）：TUI-only 扩展，host/RPC 都不加载。
+  { rel: 'extensions/superpi-tui-output.ts', runtime: false },
   { rel: 'extensions/superpi-session-controls.mjs', runtime: true },
   { rel: 'extensions/superpi-session-controls.ts', runtime: false },
   { rel: 'package.json', runtime: false },

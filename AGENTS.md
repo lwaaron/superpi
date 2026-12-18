@@ -63,6 +63,7 @@ DSH（DeepSeek Runtime）插件：把 pi 编码 agent 装进 DSH 的侧栏面板
 
 | `extensions/superpi-modalities.mjs` | **模型模态开关**（0.13.0）的唯一模型层：`RUNTIME_MODALITIES=['text','image']`（pi 运行时**实际能发**的，与 `ContentBlock` 联合类型对账，`test/modalities.mjs` F 段防过期）、`resolveModelModalities(model, overrides)`（可用模态 = `model.input` ∩ 运行时；`unsupported` 显式列出「协议声明但发不出去」的，**不画假开关**）、`allowedModalities()`、`filterMessagesByModalities()`（关掉的模态块→占位文本，非破坏性、text 永不过滤）、`normalizeModalitiesState()`（幂等 + 稀疏：只存非默认项，默认规则将来变了没动过的模型自动跟随）、`createModalitiesStore()`（串行队列 + 原子落盘 + 400 语义）、`readModalitiesStateSync()`（扩展每轮用，mtime+size 缓存）。落盘 `<home>/.superpi/modalities.json`（`SUPERPI_MODALITIES` 可覆盖）。**host 与两个扩展共用它**，所以放 `extensions/`（复制后相对引用仍指向同一份）。 |
 | `extensions/superpi-modalities.ts` | 命令行窗口的 `/superpi-modalities`：列模型（scoped 优先，否则全量）→ 选模型 → 逐个切模态（文本锁定、`unsupported` 只读、`恢复这个模型的默认`）。读写与面板**同一份** JSON。**不 hook `context`** —— 过滤只在守卫里执行一次（单一执行点）。异常不外抛。 |
+| `extensions/superpi-tui-output.ts` | **命令行窗口的 shell 输出预览策略**（0.71.0，TUI-only）：走官方 `pi.registerToolRenderer` 只替换 `bash` / `powershell` 的 `renderResult` —— 折叠态总视觉行 ≤ 2（`... (N earlier lines, ctrl+o to expand)` + 最后 1 行；≤2 行原样），`ctrl+o` 展开完整；保留 `toolOutput` 颜色、计时（`Took` / `Elapsed`）、截断告警、`fullOutputPath` 尾部回显剥离、图片回退、ANSI/控制字符清理，`renderCall` 与其它工具原样透传 `next()`。`EXTENSION_FILES` 标 `tuiOnly: true`（RPC 不加载）。上游 `Update Available` / `Changelog:` 提示的关闭在 `src/superpi-cli.mjs`（官方环境变量 `PI_SKIP_VERSION_CHECK=1`，显式非空值保留）。门禁 `test/tui-chrome.mjs`，验收标准 `docs/acceptance-tui-output.md`。 |
 
 ## 3. 100% 对齐 = 不可协商约束
 
