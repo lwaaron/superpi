@@ -40,7 +40,7 @@ try {
   pkg.bundleDependencies = [PI_PACKAGE]
   await fs.writeFile(manifest, JSON.stringify(pkg, null, 2) + '\n')
   const [archive] = JSON.parse(await npmIn(stage, ['pack', '--json', '--ignore-scripts']))
-  if (!archive.bundled?.includes(PI_PACKAGE)) throw new Error('npm did not bundle the Pi dependency tree.')
+  if (!archive.bundled?.includes(PI_PACKAGE)) throw new Error('npm did not bundle the SuperPi dependency tree.')
   const file = path.join(destination, `${pkg.name}-${pkg.version}-offline-${process.platform}-${process.arch}.tgz`)
   await fs.copyFile(path.join(stage, archive.filename), file, constants.COPYFILE_EXCL)
   console.log(file)

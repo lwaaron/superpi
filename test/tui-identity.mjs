@@ -71,7 +71,7 @@ try {
   ok(/不是 Pi/.test(mod.IDENTITY_GUIDANCE), 'I03 文案明确不是 Pi')
   ok(mod.IDENTITY_GUIDANCE.includes('禁止自称 pi、Pi、pi coding agent'), 'I03 文案禁止以 pi / pi coding agent 自称')
   ok(mod.IDENTITY_GUIDANCE.includes('你是谁') && mod.IDENTITY_GUIDANCE.includes('你是什么产品'), 'I03 覆盖身份类问题')
-  ok(mod.IDENTITY_GUIDANCE.includes('running inside pi'), 'I04 解释 preamble 的 running inside pi 只是内部运行时名')
+  ok(mod.IDENTITY_GUIDANCE.includes('pi --...') && mod.IDENTITY_GUIDANCE.includes('pi CLI'), 'I04 禁止把 pi 当产品名（命令示例/CLI 称呼）')
   ok(mod.IDENTITY_GUIDANCE.includes('.pi'), 'I04 解释配置目录 .pi 不改变对外身份')
 
   /* ═════════════════════════════════════════════ 事件注入 */
@@ -84,8 +84,9 @@ try {
       handlers.set(name, fn)
     },
   })
-  eq(registered, 1, 'I05 工厂只注册 1 个事件处理器')
+  eq(registered, 2, 'I05 工厂注册 before_agent_start 与 before_provider_request 两个处理器')
   ok(typeof handlers.get('before_agent_start') === 'function', 'I05 注册 before_agent_start')
+  ok(typeof handlers.get('before_provider_request') === 'function', 'I05 注册 before_provider_request')
 
   const event = { systemPromptOptions: { sections: {} } }
   const result = handlers.get('before_agent_start')(event)
@@ -156,6 +157,205 @@ try {
     eq((sections.superpi_identity.match(/<superpi_identity>/g) ?? []).length, 1, 'I15 不重复嵌套标签')
     const promptText = Object.values(sections).join('\n')
     ok(promptText.indexOf('<superpi_identity>') > promptText.indexOf('<user_defined_rules>'), 'I15 身份段排在规则段之后（提示更靠末尾）')
+  }
+
+  /* ═════════════════════════════════════════════ 0.75.0 品牌短语出口替换 */
+
+  {
+    ok(
+      Array.isArray(mod.PROMPT_BRAND_REPLACEMENTS) && mod.PROMPT_BRAND_REPLACEMENTS.length >= 3,
+      'I16 导出 PROMPT_BRAND_REPLACEMENTS',
+    )
+    ok(typeof mod.rewritePromptBrandText === 'function', 'I16 导出 rewritePromptBrandText')
+    ok(typeof mod.rewriteProviderPayloadBrand === 'function', 'I16 导出 rewriteProviderPayloadBrand')
+  }
+
+  const PI_PREAMBLE =
+    'You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.'
+  const PI_DOCS =
+    'Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n' +
+    '- Main documentation: D:/x/README.md\n' +
+    '- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory'
+  const BRANDED_SYSTEM_TEXT = PI_PREAMBLE + '\n\n' + PI_DOCS
+  const assertBranded = (text, label) => {
+    ok(
+      text.includes('running inside SuperPi, a coding agent harness') &&
+        text.includes('SuperPi documentation (read only when the user asks about the harness itself') &&
+        text.includes('When reading SuperPi docs or examples,'),
+      label + ' 已替换为 SuperPi',
+    )
+    ok(
+      !text.includes('running inside pi,') &&
+        !/(^|[^A-Za-z])Pi documentation/.test(text) &&
+        !text.includes('When reading pi docs'),
+      label + ' 旧品牌短语已消失',
+    )
+  }
+
+  {
+    const rewritten = mod.rewritePromptBrandText(BRANDED_SYSTEM_TEXT)
+    assertBranded(rewritten, 'I17 文本替换')
+    eq(mod.rewritePromptBrandText(rewritten), rewritten, 'I17 幂等')
+    eq(mod.rewritePromptBrandText(''), '', 'I17 空串原样')
+    eq(mod.rewritePromptBrandText('no brand here'), 'no brand here', 'I17 无关文本原样')
+    eq(mod.rewritePromptBrandText(null), null, 'I17 非字符串原样')
+  }
+
+  {
+    const systemPromptModule = await import(
+      pathToFileURL(path.join(pi.packageDir, 'dist', 'core', 'system-prompt.js')).href
+    )
+    const sections = systemPromptModule.buildSystemPromptSections({
+      cwd: root,
+      sections: { superpi_identity: mod.IDENTITY_GUIDANCE },
+      selectedTools: ['bash', 'read'],
+      toolSnippets: { bash: 'Run shell commands', read: 'Read files' },
+      promptGuidelines: ['rule one'],
+    })
+    const rewritten = mod.rewritePromptBrandText(Object.values(sections).join('\n'))
+    ok(
+      !rewritten.includes('running inside pi,') &&
+        !/(^|[^A-Za-z])Pi documentation/.test(rewritten) &&
+        !rewritten.includes('When reading pi docs'),
+      'I18 整份系统提示无旧品牌短语',
+    )
+    ok(
+      rewritten.includes('running inside SuperPi') && rewritten.includes('SuperPi documentation') && rewritten.includes('When reading SuperPi docs'),
+      'I18 整份系统提示换成 SuperPi',
+    )
+    ok(
+      rewritten.includes('<tools>') && rewritten.includes('<rules>') && rewritten.includes('<docs>'),
+      'I18 结构化分段仍在（未丢 tools/rules/docs）',
+    )
+  }
+
+  {
+    const payload = {
+      model: 'm',
+      messages: [
+        { role: 'system', content: BRANDED_SYSTEM_TEXT },
+        { role: 'developer', content: BRANDED_SYSTEM_TEXT },
+        { role: 'user', content: '请说明 running inside pi 这句' },
+        { role: 'assistant', content: 'pi CLI 是上游' },
+        { role: 'tool', content: 'Pi documentation' },
+      ],
+    }
+    const out = mod.rewriteProviderPayloadBrand(payload)
+    ok(out !== undefined && out !== payload, 'I19 OpenAI 兼容载荷命中返回新对象')
+    assertBranded(out.messages[0].content, 'I19 system')
+    assertBranded(out.messages[1].content, 'I19 developer')
+    eq(out.messages[2].content, payload.messages[2].content, 'I19 user 内容原样')
+    eq(out.messages[3].content, payload.messages[3].content, 'I19 assistant 内容原样')
+    eq(out.messages[4].content, payload.messages[4].content, 'I19 tool 内容原样')
+    ok(payload.messages[0].content.startsWith('You are a coding assistant running inside pi,'), 'I19 原载荷未被原地改写')
+    eq(mod.rewriteProviderPayloadBrand(out), undefined, 'I19 二次调用幂等（无命中返回 undefined）')
+  }
+
+  {
+    const payload = {
+      model: 'm',
+      input: [
+        { role: 'developer', content: [{ type: 'input_text', text: BRANDED_SYSTEM_TEXT }] },
+        { role: 'system', content: [{ type: 'input_text', text: 'When reading pi docs or examples, ok' }] },
+        { role: 'user', content: [{ type: 'input_text', text: 'Pi documentation in user' }] },
+      ],
+    }
+    const out = mod.rewriteProviderPayloadBrand(payload)
+    assertBranded(out.input[0].content[0].text, 'I20 Responses developer 块')
+    eq(out.input[1].content[0].text, 'When reading SuperPi docs or examples, ok', 'I20 Responses system 块')
+    eq(out.input[2].content[0].text, payload.input[2].content[0].text, 'I20 Responses user 块原样')
+    ok(payload.input[0].content[0].text.includes('running inside pi,'), 'I20 原载荷未变')
+  }
+
+  {
+    const payload = {
+      model: 'claude',
+      system: [{ type: 'text', text: BRANDED_SYSTEM_TEXT }],
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'When reading pi docs or examples, ok' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Pi documentation' }] },
+      ],
+    }
+    const out = mod.rewriteProviderPayloadBrand(payload)
+    assertBranded(out.system[0].text, 'I21 Anthropic system 块')
+    eq(out.messages[0].content[0].text, 'When reading SuperPi docs or examples, ok', 'I21 Anthropic messages role=system')
+    eq(out.messages[1].content[0].text, 'Pi documentation', 'I21 Anthropic user 块原样')
+  }
+
+  {
+    const payload = { model: 'bedrock', system: [{ text: BRANDED_SYSTEM_TEXT }], messages: [] }
+    const out = mod.rewriteProviderPayloadBrand(payload)
+    assertBranded(out.system[0].text, 'I21 Bedrock system 块')
+  }
+
+  {
+    const google = { model: 'gemini', contents: [], config: { systemInstruction: BRANDED_SYSTEM_TEXT } }
+    const outGoogle = mod.rewriteProviderPayloadBrand(google)
+    assertBranded(outGoogle.config.systemInstruction, 'I22 Google config.systemInstruction')
+    const googleTop = { model: 'gemini', systemInstruction: BRANDED_SYSTEM_TEXT, contents: [] }
+    assertBranded(mod.rewriteProviderPayloadBrand(googleTop).systemInstruction, 'I22 Google 顶层 systemInstruction')
+    const mistral = {
+      model: 'm',
+      messages: [
+        { role: 'system', content: BRANDED_SYSTEM_TEXT },
+        { role: 'user', content: 'pi' },
+      ],
+    }
+    const outMistral = mod.rewriteProviderPayloadBrand(mistral)
+    assertBranded(outMistral.messages[0].content, 'I22 Mistral system')
+    eq(outMistral.messages[1].content, 'pi', 'I22 Mistral user 原样')
+    const piMessages = {
+      model: 'm',
+      context: {
+        messages: [
+          { role: 'system', content: BRANDED_SYSTEM_TEXT },
+          { role: 'user', content: 'pi' },
+        ],
+      },
+    }
+    const outPi = mod.rewriteProviderPayloadBrand(piMessages)
+    assertBranded(outPi.context.messages[0].content, 'I22 pi-messages system')
+    eq(outPi.context.messages[1].content, 'pi', 'I22 pi-messages user 原样')
+  }
+
+  {
+    eq(mod.rewriteProviderPayloadBrand({ model: 'm', messages: [{ role: 'user', content: 'pi' }] }), undefined, 'I23 未命中返回 undefined')
+    eq(mod.rewriteProviderPayloadBrand(null), undefined, 'I23 null 返回 undefined')
+    eq(mod.rewriteProviderPayloadBrand('text'), undefined, 'I23 非对象返回 undefined')
+    eq(mod.rewriteProviderPayloadBrand([]), undefined, 'I23 数组返回 undefined')
+    eq(mod.rewriteProviderPayloadBrand(undefined), undefined, 'I23 undefined 返回 undefined')
+    const handler = handlers.get('before_provider_request')
+    eq(typeof handler, 'function', 'I24 注册 before_provider_request')
+    const eventPayload = { messages: [{ role: 'system', content: BRANDED_SYSTEM_TEXT }] }
+    const result = handler({ payload: eventPayload })
+    ok(result !== undefined && result !== eventPayload, 'I24 命中时返回新载荷')
+    assertBranded(result.messages[0].content, 'I24 处理器替换')
+    eq(handler({ payload: null }), undefined, 'I24 空载荷返回 undefined')
+    eq(handler({}), undefined, 'I24 缺 payload 返回 undefined')
+    let threw = false
+    try {
+      handler({
+        payload: {
+          get messages() {
+            throw new Error('boom')
+          },
+        },
+      })
+    } catch {
+      threw = true
+    }
+    ok(!threw, 'I24 载荷访问异常不外抛')
+  }
+
+  {
+    const guidance = mod.IDENTITY_GUIDANCE
+    ok(guidance.includes('superpi') && guidance.includes('node src/superpi-cli.mjs'), 'I25 身份段给出正确命令行入口')
+    ok(
+      guidance.includes('pi --...') && guidance.includes('pi CLI') && guidance.includes('pi 会话子进程') && guidance.includes('pi 运行时'),
+      'I25 禁止把 pi 当产品名的四类表述',
+    )
+    ok(guidance.includes('禁止自称 pi、Pi、pi coding agent'), 'I25 保留原身份禁止条款')
+    ok(!guidance.includes('running inside pi'), 'I25 不再声称 preamble 仍写 running inside pi（preamble 已在出口替换）')
   }
 
   /* ═════════════════════════════════════════════ 安装与加载 */

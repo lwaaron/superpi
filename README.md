@@ -1,6 +1,6 @@
 # SuperPi
 
-SuperPi 是可在命令行和 DeepSeek Runtime（DSH）侧栏使用的编码 Agent。两端共用 Pi 1.5.2、同一套 SuperPi 扩展和本地会话格式。DSH 面板通过官方 JSONL RPC 协议驱动 Pi 子进程。可在任一入口打开同一项目的历史会话。
+SuperPi 是可在命令行和 DeepSeek Runtime（DSH）侧栏使用的编码 Agent。两端共用 SuperPi 运行时（上游基线 Pi 1.5.2）、同一套 SuperPi 扩展和本地会话格式。DSH 面板通过官方 JSONL RPC 协议驱动 SuperPi 子进程。可在任一入口打开同一项目的历史会话。
 
 [安装与启动](#安装) · [核心能力](#核心能力) · [配置](#配置) · [排查故障](#排查故障) · [测试](#测试) · [版本记录](docs/parity.md#6-变更记录)
 
@@ -26,11 +26,11 @@ SuperPi 是可在命令行和 DeepSeek Runtime（DSH）侧栏使用的编码 Age
 pwsh -NoProfile -File .\tools\install-plugin.ps1 -Profile desktop
 ```
 
-终端入口为 `superpi`。在源码目录也可运行 `node src/superpi-cli.mjs`。找不到 Pi 运行时时，DSH 面板提供「安装 SuperPi 运行时」入口。
+终端入口为 `superpi`。在源码目录也可运行 `node src/superpi-cli.mjs`。找不到 SuperPi 运行时时，DSH 面板提供「安装 SuperPi 运行时」入口。
 
 ### 离线安装
 
-先在能安装依赖的机器上生成含 Pi 运行时的归档。构建机与目标机须使用相同的操作系统和 CPU 架构。
+先在能安装依赖的机器上生成含 SuperPi 运行时的归档。构建机与目标机须使用相同的操作系统和 CPU 架构。
 
 ```powershell
 npm run pack:offline -- .\artifacts
@@ -43,7 +43,7 @@ node "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\b
   add "file:C:\path\to\superpi-<版本>-offline-win32-x64.tgz" --offline --ignore-scripts
 ```
 
-归档包含当前平台的 Pi 和生产依赖。使用远程模型时仍需连通模型服务。已经安装 Pi 时，也可在配置中用 `cliPath` 指定运行时。
+归档包含当前平台的 SuperPi 运行时（上游基线 Pi 1.5.2）和生产依赖。使用远程模型时仍需连通模型服务。已经安装 SuperPi 运行时，也可在配置中用 `cliPath` 指定运行时。
 
 <details>
 <summary>启动参数、安装过程与其他安装方式</summary>
@@ -68,8 +68,8 @@ node "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\b
 - pi 与 node 一律走 `src/pi-runtime.mjs` 的解析链（`resolvePiRuntime` / `resolveNodeRuntime`），**没有任何硬编码路径**。
 - TUI 的 pid 记在 `.standalone\tui.json`，`-Stop` 只关自己起的那个，不动你另外开的 pi。
 - **DSH 面板和命令行统一显示 SuperPi**。可在源码目录运行 `node src/superpi-cli.mjs --help`，也可运行 npm 安装包提供的 `superpi --help`。
-- CLI 和插件管理的运行时在启动时通过 Pi 官方 `piConfig.name` 配置品牌。面板一键安装时也会配置，命令行横幅在重新打开窗口时生效。
-- 发布包和一键安装统一使用 Pi 1.5.2，面板与命令行共用同一版本的运行时。
+- CLI 和插件管理的运行时在启动时通过官方 `piConfig.name` 配置品牌。面板一键安装时也会配置，命令行横幅在重新打开窗口时生效。
+- 发布包和一键安装统一使用 SuperPi 运行时（上游基线 Pi 1.5.2），面板与命令行共用同一版本的运行时。
 - 配置和历史会话继续使用 `~/.pi/agent`。两端优先使用 `SUPERPI_CODING_AGENT_DIR` 和 `SUPERPI_CODING_AGENT_SESSION_DIR`，也识别原有 `PI_CODING_AGENT_*` 环境变量。
 - 使用 `npm run superpi:editor` 同步扩展，使用 `npm run superpi:brand:status` 查看运行时品牌状态。原有 `pi:editor*` 和 `pi:brand*` 命令仍可用。
 
@@ -300,7 +300,7 @@ pwsh -NoProfile -File .\tools\standalone-verify.ps1 -Keep      # 保留临时目
 | 写入保护 | 在 `write` 和 `edit` 执行前检查路径和新文本。完成的大写入与明确拦截的调用转成普通文本证据，供模型依据文件路径和错误诊断接续。原始调用和结果均保存在会话记录里。 |
 | 主动询问 | Agent 通过 `ask_user` 请求必要信息或决策。选择和自由输入都能回到当前任务。 |
 | 验收与代码审查 | `verify` 记录命令退出结果及对应的源码，`review_changes` 审查正确性和测试覆盖。用 `/superpi-task` 查验收进度，用 `/superpi-integrity` 查写入拦截。 |
-| 命令行窗口 | 命令行不检查上游新版本，也不显示 `Update Available` / `Changelog` 提示（基线固定 1.5.2，不再从上游升级）；agent 对外身份统一为 SuperPi（系统提示注入 `superpi_identity`，不再自称 Pi）。绿色工具块（`bash`/`powershell`/`write`/`read`/`grep`/`find`/`ls`/`edit`，含多行命令调用块）折叠态最多显示两行预览，左键点击依次展开（最多 5 行）→ 展开全部 → 回到初始两行；`ctrl+o` 仍全局展开。状态图标为与文案同色的单列 `✓`/`✕`，上边框不再偏位。footer 右下角入口为 `settings`、`New session`、`home`：`home` 回到项目列表（列表第一项固定为「选择新的文件夹 / Select a new folder as the project」，`↑` 选中后输入绝对路径即可进入该文件夹的新会话），`New session` 在当前目录新开独立会话窗口。 |
+| 命令行窗口 | 启动头部经官方 `ctx.ui.setHeader` 替换为 `SuperPiHeader`：显示 `SuperPi v<版本>` 与两档键位帮助（`Ctrl+O` 展开/收起），不再显示内置的 Pi 标志与 `Pi can explain…` 引导语；`quietStartup: true` 时仍隐藏。系统提示经官方 `before_provider_request` 在请求出口把 `running inside pi` / `Pi documentation` / `When reading pi docs` 精确替换为 SuperPi，并注入 `superpi_identity` 段要求面向用户的 CLI / 运行时名称统一为 SuperPi（`superpi`）而不是 Pi；命令行不检查上游新版本，也不显示 `Update Available` / `Changelog` 提示（基线固定 1.5.2，不再从上游升级）；agent 对外身份统一为 SuperPi（系统提示注入 `superpi_identity`，不再自称 Pi）。绿色工具块（`bash`/`powershell`/`write`/`read`/`grep`/`find`/`ls`/`edit`，含多行命令调用块）折叠态最多显示两行预览，左键点击依次展开（最多 5 行）→ 展开全部 → 回到初始两行；`ctrl+o` 仍全局展开。状态图标为与文案同色的单列 `✓`/`✕`，上边框不再偏位。footer 右下角入口为 `settings`、`New session`、`home`：`home` 回到项目列表（列表第一项固定为「选择新的文件夹 / Select a new folder as the project」，`↑` 选中后输入绝对路径即可进入该文件夹的新会话），`New session` 在当前目录新开独立会话窗口。 |
 
 详细契约、已知差异和版本记录见[两端能力对齐](docs/parity.md)。
 

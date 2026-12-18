@@ -27,7 +27,7 @@ Write-Output ("installExit=$LASTEXITCODE")
 
 $installed = Join-Path $tmp "node_modules\superpi"
 Write-Output ("shipped files  = " + (Get-ChildItem $installed -Recurse -File | Measure-Object).Count)
-Write-Output ("hoisted pi     = " + (Test-Path (Join-Path $tmp "node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js")))
+Write-Output ("hoisted SuperPi= " + (Test-Path (Join-Path $tmp "node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js")))
 Write-Output ("plugin .runtime= " + (Test-Path (Join-Path $installed ".runtime")))
 
 Set-Location $root

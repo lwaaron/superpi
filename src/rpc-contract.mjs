@@ -145,7 +145,7 @@ export const ASSISTANT_EVENT_TYPES = [
  * match 描述参数形态：'exact' 只认完全相同，'prefix' 认 "cmd" 与 "cmd ..."。
  */
 export const TUI_COMMANDS = [
-  { text: '/settings', disposition: 'client', commands: ['get_state'], match: 'exact', note: '面板设置弹窗。自动重试通过 SuperPi 会话控制读取 Pi 的有效设置，其余状态从 get_state 读取' },
+  { text: '/settings', disposition: 'client', commands: ['get_state'], match: 'exact', note: '面板设置弹窗。自动重试读取当前 SuperPi 会话设置，其余状态从 get_state 读取' },
   { text: '/scoped-models', disposition: 'client', commands: ['get_available_models'], match: 'exact', note: '模型下拉的过滤视图；TUI 是 scoped 子集，面板统一展示全量并标注' },
   { text: '/model', disposition: 'rpc', commands: ['get_available_models', 'set_model'], match: 'prefix', note: '无参开下拉，有参精确匹配后 set_model' },
   { text: '/thinking', disposition: 'rpc', commands: ['get_available_thinking_levels', 'set_thinking_level'], match: 'prefix', note: '无参开档位下拉，有参精确匹配后 set_thinking_level' },
@@ -154,9 +154,9 @@ export const TUI_COMMANDS = [
   { text: '/share', disposition: 'cli-only', commands: [], match: 'exact', note: 'session-share.ts 依赖 TUI editor/ui，RPC 面无对应命令' },
   { text: '/bug', disposition: 'cli-only', commands: [], match: 'prefix', note: 'bug-report.ts 依赖 TUI 键位与终端信息' },
   { text: '/copy', disposition: 'rpc', commands: ['get_last_assistant_text'], match: 'exact', note: '取回文本后写剪贴板（面板侧 navigator.clipboard）' },
-  { text: '/name', disposition: 'rpc', commands: ['set_session_name'], match: 'prefix', note: '空参显示当前名；pi 1.5.2 在会话无 header 名时可能抛 slice 错误，错误原文要透出' },
+  { text: '/name', disposition: 'rpc', commands: ['set_session_name'], match: 'prefix', note: '空参显示当前名；上游运行时会话无 header 名时可能抛 slice 错误，错误原文要透出' },
   { text: '/session', disposition: 'client', commands: ['get_session_stats', 'get_entries'], match: 'exact', note: '统计面板：消息数/工具调用/用量/成本/上下文占用' },
-  { text: '/changelog', disposition: 'local', commands: [], match: 'exact', note: '读 pi 包内 CHANGELOG.md，面板直接渲染' },
+  { text: '/changelog', disposition: 'local', commands: [], match: 'exact', note: '读 SuperPi 运行时包内 CHANGELOG.md，面板直接渲染' },
   { text: '/hotkeys', disposition: 'client', commands: [], match: 'exact', note: '面板键位表（Enter 发送 / Esc 打断 / Shift+Enter 换行）' },
   { text: '/fork', disposition: 'client', commands: ['get_fork_messages', 'fork'], match: 'exact', note: '拉用户消息列表，选中后发 fork {entryId}' },
   { text: '/clone', disposition: 'rpc', commands: ['clone'], match: 'exact', note: '无叶子节点会返回 "Cannot clone session: no current entry selected"' },
@@ -164,13 +164,13 @@ export const TUI_COMMANDS = [
   { text: '/trust', disposition: 'cli-only', commands: [], match: 'exact', note: 'TUI 的项目信任选择器，RPC 面无命令' },
   { text: '/login', disposition: 'cli-only', commands: [], match: 'prefix', note: 'OAuth 交互流依赖扩展 UI 的 select/input 链，面板只能给指引' },
   { text: '/logout', disposition: 'cli-only', commands: [], match: 'exact', note: '同上' },
-  { text: '/new', disposition: 'rpc', commands: ['new_session'], match: 'exact', note: '发 new_session，pi 内部 SessionManager.create 落盘' },
+  { text: '/new', disposition: 'rpc', commands: ['new_session'], match: 'exact', note: '发 new_session，由运行时 SessionManager.create 落盘' },
   { text: '/compact', disposition: 'rpc', commands: ['compact'], match: 'prefix', note: '可选自定义指令透传 customInstructions；绝不能当 prompt 发' },
   { text: '/reload', disposition: 'cli-only', commands: [], match: 'exact', note: 'RPC 面无 reload；重载扩展需重启子进程（面板走「重启会话」）' },
   { text: '/debug', disposition: 'cli-only', commands: [], match: 'exact', note: 'dump 终端渲染行，纯 TUI 专属' },
   { text: '/arminsayshi', disposition: 'cli-only', commands: [], match: 'exact', note: 'TUI 彩蛋' },
   { text: '/dementedelves', disposition: 'cli-only', commands: [], match: 'exact', note: 'TUI 彩蛋' },
-  { text: '/resume', disposition: 'client', commands: ['get_state', 'switch_session'], match: 'exact', note: '历史会话抽屉：host 扫 ~/.pi/agent/sessions 列会话，选中后 switch_session' },
+  { text: '/resume', disposition: 'client', commands: ['get_state', 'switch_session'], match: 'exact', note: '历史会话抽屉：host 扫本地会话存储列会话，选中后 switch_session' },
   { text: '/quit', disposition: 'client', commands: [], match: 'exact', note: '面板不退出进程，只断开面板（子进程由 host 管）' },
 ];
 

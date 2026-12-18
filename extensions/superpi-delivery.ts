@@ -783,7 +783,7 @@ export default function delivery(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'review_changes',
     label: 'Review changes',
-    description: 'Review Git changes independently with two read-only Pi reviewers. Both inspect the same captured source. Optional paths narrow the review. A numbered task check requires coverage of all changes against HEAD and no blocking findings.',
+    description: 'Review Git changes independently with two read-only SuperPi reviewers. Both inspect the same captured source. Optional paths narrow the review. A numbered task check requires coverage of all changes against HEAD and no blocking findings.',
     promptSnippet: 'Review significant code changes independently for correctness and test gaps.',
     executionMode: 'sequential',
     parameters: reviewParameters,

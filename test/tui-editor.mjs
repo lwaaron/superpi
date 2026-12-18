@@ -114,6 +114,8 @@ const PROJECT_MARK_CURRENT = extensionModule.PROJECT_MARK_CURRENT
 const PROJECT_MARK_OTHER = extensionModule.PROJECT_MARK_OTHER
 const buildProjectPickerModel = extensionModule.buildProjectPickerModel
 const ProjectPickerComponent = extensionModule.ProjectPickerComponent
+const SuperPiHeader = extensionModule.SuperPiHeader
+const readBrandVersion = extensionModule.readBrandVersion
 const validateNewProjectFolder = extensionModule.validateNewProjectFolder
 const paintPathChips = extensionModule.paintPathChips
 const statusIcon = extensionModule.statusIcon
@@ -2838,6 +2840,212 @@ function makePickerComponent(labels, initialIndex = 0, options = {}) {
   eq(dialogs.length, 0, '不可展示的请求不打开询问组件')
   abort.abort()
   eq((await execute({ question: '问题' })).details.status, 'aborted', '已停止的回合不会再次询问用户')
+}
+
+/* ═══════════════════════════════════════ 0.75.0 启动头部品牌化 */
+{
+  const { KeybindingsManager: PiKeybindings } = await import(
+    pathToFileURL(path.join(pi.packageDir, 'dist', 'core', 'keybindings.js')).href
+  )
+  // 真实 pi 在初始化时把带 app.* 键位的管理器装进 pi-tui 单例；门禁照做，键位标签才是真值。
+  const piKeybindings = new PiKeybindings()
+  tuiModule.setKeybindings(piKeybindings)
+  const headerTui = { renders: 0, requestRender() { this.renders += 1 } }
+  const headerTheme = { fg: (_token, text) => text, bold: text => text }
+  const expandKey = piKeybindings.getKeys('app.tools.expand').join('/')
+  ok(typeof SuperPiHeader === 'function', 'E25 导出 SuperPiHeader')
+  ok(SuperPiHeader.prototype instanceof tuiModule.Container, 'E25 SuperPiHeader 继承公开 Container')
+  ok(typeof readBrandVersion === 'function', 'E25 导出 readBrandVersion')
+
+  const header = new SuperPiHeader(headerTui, headerTheme, { version: 'v0.75.0' })
+  ok(typeof header.setExpanded === 'function', 'E32 SuperPiHeader 实现 setExpanded（pi isExpandable 判据）')
+  const compactRows = header.render(80)
+  const compactPlain = compactRows.map(stripAnsi)
+  const compactJoined = compactPlain.join('\n')
+  const compactFlat = compactPlain.join(' ').replace(/\s+/g, ' ').trim()
+  ok(compactJoined.includes('SuperPi v0.75.0'), 'E26 首行显示 SuperPi 与产品版本')
+  ok(
+    compactJoined.includes('interrupt') &&
+      compactJoined.includes('clear/exit') &&
+      compactJoined.includes('/ commands') &&
+      compactJoined.includes('! bash') &&
+      compactJoined.includes('more'),
+    'E26 紧凑档含原键位提示',
+  )
+  ok(compactFlat.includes(`Press ${expandKey} to show full startup help.`), 'E26 紧凑档保留展开提示')
+  ok(
+    compactFlat.includes('SuperPi can explain its own features and look up its docs. Ask it how to use or extend SuperPi.'),
+    'E26 引导语替换为 SuperPi',
+  )
+  ok(!/(^|[^A-Za-z])Pi can explain/.test(compactFlat) && !/extend Pi\b/.test(compactFlat), 'E27 不含旧引导语')
+  const compactWithoutBrand = compactJoined.split('SuperPi').join('')
+  ok(!/(^|[^A-Za-z])Pi([^A-Za-z]|$)/.test(compactWithoutBrand), 'E27 紧凑档无独立词 Pi')
+  ok(!/(^|[^A-Za-z])pi([^A-Za-z]|$)/.test(compactWithoutBrand), 'E27 紧凑档无独立词 pi')
+  ok(
+    compactRows.every(row => {
+      const width = tuiModule.visibleWidth(row)
+      return width === 0 || width === 80
+    }),
+    'E27 紧凑档非空行宽为 80',
+  )
+
+  const beforeExpand = headerTui.renders
+  header.setExpanded(true)
+  ok(headerTui.renders > beforeExpand, 'E28 setExpanded 后请求重绘')
+  const expandedPlain = header.render(80).map(stripAnsi).join('\n')
+  const expandedFlat = expandedPlain.split('\n').join(' ').replace(/\s+/g, ' ').trim()
+  for (const phrase of [
+    'to interrupt',
+    'to clear',
+    'to exit (empty)',
+    'to suspend',
+    'to delete to end',
+    'to cycle thinking level',
+    'to cycle models',
+    'to select model',
+    'to expand tools',
+    'to expand thinking',
+    'for external editor',
+    'for commands',
+    'to run bash',
+    'to run bash (no context)',
+    'to queue follow-up',
+    'to edit all queued messages',
+    'to paste files on macOS, images, or text',
+    'drop files',
+    'to attach',
+  ]) {
+    ok(expandedFlat.includes(phrase), 'E28 展开档含 ' + phrase)
+  }
+  ok(
+    expandedFlat.includes('SuperPi v0.75.0') && expandedFlat.includes('SuperPi can explain its own features'),
+    'E28 展开档仍含字标与引导语',
+  )
+  ok(!expandedPlain.includes('to show full startup help'), 'E28 展开档不显示紧凑档提示')
+  const expandedWithoutBrand = expandedPlain.split('SuperPi').join('')
+  ok(!/(^|[^A-Za-z])Pi([^A-Za-z]|$)/.test(expandedWithoutBrand), 'E28 展开档无独立词 Pi')
+  header.setExpanded(false)
+  const collapsedAgain = header.render(80).map(stripAnsi).join('\n')
+  ok(
+    collapsedAgain.includes('to show full startup help') && !collapsedAgain.includes('to edit all queued messages'),
+    'E28 再次收起回到紧凑档',
+  )
+
+  {
+    const tokens = []
+    let boldCalls = 0
+    const theme = {
+      fg: (token, text) => {
+        tokens.push(token)
+        return text
+      },
+      bold: text => {
+        boldCalls += 1
+        return text
+      },
+    }
+    const colored = new SuperPiHeader({ requestRender() {} }, theme, { version: 'v0.75.0' })
+    colored.render(80)
+    ok(boldCalls >= 1, 'E30 字标使用 bold')
+    ok(tokens.includes('accent') && tokens.includes('dim') && tokens.includes('muted'), 'E30 使用 accent/dim/muted 主题 token')
+    const bad = new SuperPiHeader({ requestRender() {} }, {}, { version: 'v0.75.0' })
+    ok(bad.render(80).map(stripAnsi).join('\n').includes('SuperPi'), 'E30 无主题取色时仍渲染字标不抛')
+  }
+
+  {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'superpi-version-'))
+    try {
+      fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ version: '0.75.0' }))
+      eq(readBrandVersion(tmpRoot), 'v0.75.0', 'E29 读取产品版本')
+      fs.writeFileSync(path.join(tmpRoot, 'package.json'), '{broken')
+      eq(readBrandVersion(tmpRoot), '', 'E29 坏 JSON 返回空串')
+      fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ version: '' }))
+      eq(readBrandVersion(tmpRoot), '', 'E29 空版本返回空串')
+      eq(readBrandVersion(path.join(tmpRoot, 'missing')), '', 'E29 目录不存在返回空串')
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+    const noVersion = new SuperPiHeader({ requestRender() {} }, headerTheme)
+    const noVersionText = noVersion.render(80).map(stripAnsi).join('\n')
+    ok(noVersionText.includes('SuperPi') && !/v\d+\.\d+\.\d+/.test(noVersionText), 'E29 无版本时不显示版本号')
+  }
+
+  {
+    const mountHeader = (settingsFactory, withSetHeader = true) => {
+      const handlers = new Map()
+      let captured
+      let setHeaderCalls = 0
+      extensionModule.default({ on: (name, fn) => handlers.set(name, fn), sendUserMessage() {} })
+      const ctx = {
+        mode: 'tui',
+        sessionManager: { getCwd: () => root },
+        getSettings: settingsFactory,
+        isIdle: () => true,
+        ui: {
+          ...(withSetHeader
+            ? {
+                setHeader(factory) {
+                  setHeaderCalls += 1
+                  captured = factory
+                },
+              }
+            : {}),
+          setWorkingVisible() {},
+          setTitle() {},
+          notify() {},
+        },
+      }
+      handlers.get('session_start')({}, ctx)
+      return {
+        handlers,
+        ctx,
+        get captured() {
+          return captured
+        },
+        get calls() {
+          return setHeaderCalls
+        },
+      }
+    }
+    const mounted = mountHeader(() => ({}))
+    eq(mounted.calls, 1, 'E31 session_start 安装自定义头部一次')
+    const component = mounted.captured(headerTui, headerTheme)
+    ok(component instanceof SuperPiHeader, 'E31 factory 返回 SuperPiHeader')
+    mounted.handlers.get('session_switch')({}, mounted.ctx)
+    eq(mounted.calls, 1, 'E31 重复安装幂等（不重复覆盖）')
+
+    const hidden = mountHeader(() => ({ quietStartup: true }))
+    eq(hidden.calls, 0, 'E31 quietStartup=true 时不覆盖隐藏头部')
+
+    const throwingSettings = mountHeader(() => {
+      throw new Error('boom')
+    })
+    eq(throwingSettings.calls, 1, 'E31 getSettings 抛错时仍安装头部')
+
+    const noApi = mountHeader(() => ({}), false)
+    eq(noApi.calls, 0, 'E31 宿主没有 setHeader 时不报错')
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'superpi-root-'))
+    const oldRoot = process.env.SUPERPI_PLUGIN_ROOT
+    try {
+      fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ version: '0.75.0' }))
+      process.env.SUPERPI_PLUGIN_ROOT = tmpRoot
+      const withVersion = mountHeader(() => ({}))
+      const rendered = withVersion.captured(headerTui, headerTheme).render(80).map(stripAnsi).join('\n')
+      ok(rendered.includes('SuperPi v0.75.0'), 'E31 头部版本来自产品 package.json')
+    } finally {
+      if (oldRoot === undefined) delete process.env.SUPERPI_PLUGIN_ROOT
+      else process.env.SUPERPI_PLUGIN_ROOT = oldRoot
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  }
+
+  {
+    const source = fs.readFileSync(path.join(root, 'extensions', 'superpi-editor.ts'), 'utf8')
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    ok(/ui\?\.setHeader|ui\.setHeader/.test(code), 'E32 使用官方 setHeader 入口')
+    ok(!/pi-logo|withLogo|piWordmark/.test(code), 'E32 不引用 pi 内部 logo 组件')
+  }
 }
 
 console.log(`PASS (${checks} checks)`)

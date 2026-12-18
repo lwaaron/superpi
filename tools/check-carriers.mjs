@@ -87,7 +87,7 @@ if (fs.existsSync(path.join(TOOLKIT_DIR, 'check-memory.mjs'))) {
 let loaded = []
 try {
   const { packageDir } = resolvePiRuntime({ pluginRoot })
-  if (!packageDir) throw new Error('Pi runtime unavailable')
+  if (!packageDir) throw new Error('SuperPi runtime unavailable')
   const skillsMod = await import(pathToFileURL(path.join(packageDir, 'dist', 'index.js')).href)
   const r = skillsMod.loadSkills({
     cwd: process.cwd(),
@@ -110,13 +110,13 @@ try {
       const t = fs.readFileSync(f, 'utf8')
       const hasFront = /^---\r?\n[\s\S]*?^name:\s*\S+/m.test(t)
       fail(
-        `skill 文件在但 pi 加载不到：${name}（frontmatter ${hasFront ? '正常' : '损坏'}，${t.length} 字节）`,
-        hasFront ? '检查该目录权限与 pi 的 skillPaths 配置' : 'node tools/install-pi-extension.mjs --install',
+        `skill 文件在但 SuperPi 加载不到：${name}（frontmatter ${hasFront ? '正常' : '损坏'}，${t.length} 字节）`,
+        hasFront ? '检查该目录权限与 SuperPi 的 skillPaths 配置' : 'node tools/install-pi-extension.mjs --install',
       )
     }
   }
 } catch (error) {
-  fail(`无法验证运行时加载（${String(error?.message ?? error).slice(0, 80)}）`, '在仓库根执行 npm ci，或确认 Pi 运行时已安装')
+  fail(`无法验证运行时加载（${String(error?.message ?? error).slice(0, 80)}）`, '在仓库根执行 npm ci，或确认 SuperPi 运行时已安装')
 }
 
 /* ── 输出 ── */

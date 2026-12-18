@@ -60,7 +60,7 @@
 
 import * as piPublicApi from '@earendil-works/pi-coding-agent'
 import { CustomEditor } from '@earendil-works/pi-coding-agent'
-import { Container, Spacer, Text, getNativeClipboard, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
+import { Container, Spacer, Text, getKeybindings, getNativeClipboard, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -2162,6 +2162,168 @@ function writeViaPowerShell(text: string): Promise<boolean> {
   })
 }
 
+/* -------------------------------------------------------------------- Header */
+
+/**
+ * 读取 SuperPi 产品版本（`SUPERPI_PLUGIN_ROOT/package.json` 的 `version`）。
+ * 启动头部只展示产品版本，绝不拿上游运行时版本 `1.5.2` 冒充 SuperPi 版本；
+ * 读不到或格式坏了返回空串（头部只显示字标）。
+ */
+export function readBrandVersion(pluginRoot?: string): string {
+  try {
+    const root =
+      typeof pluginRoot === 'string' && pluginRoot !== ''
+        ? pluginRoot
+        : String(process.env.SUPERPI_PLUGIN_ROOT ?? '')
+    if (root === '') return ''
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const version = typeof manifest?.version === 'string' ? manifest.version.trim() : ''
+    return version === '' ? '' : 'v' + version
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 自定义启动头部（0.75.0）。
+ *
+ * pi 的内置头部用 `pi-logo.js` 写死的像素标志 / 文字字标 `Pi`（固定珊瑚红/蓝/黄配色），
+ * 并写死引导语 `Pi can explain its own features and look up its docs. Ask it how to use
+ * or extend Pi.`（`interactive-mode.js:789`）；这些不走 `APP_NAME`，`piConfig.name=SuperPi`
+ * 覆盖不到，默认 `quietStartup=false` 时每次启动都会显示。走官方 `ctx.ui.setHeader(factory)`
+ * 替换成 SuperPi 头部 —— 不改 pi 任何文件。
+ *
+ * 视觉与交互保持与内置一致：
+ *   · 第一行 `SuperPi`（accent + bold）+ 产品版本（dim）；不留上游 `1.5.2`。
+ *   · 紧凑档：一行键位提示（键名取自 `getKeybindings()`，跟随用户键位配置）+
+ *     `Press <expand-key> to show full startup help.` + 空行 + 引导语。
+ *   · 展开档：与内置完全一致的完整键位帮助列表 + 空行 + 引导语。
+ *   · 实现 `setExpanded(expanded)`：pi 的 `setToolsExpanded`（Ctrl+O）与重载后会调用，
+ *     头部随全局工具展开状态切换；每次渲染按当前主题重新取色。
+ */
+export class SuperPiHeader extends Container {
+  private tui: any
+  private theme: any
+  private version: string
+  private expanded = false
+
+  constructor(tui: any, theme: any, options: { version?: string } = {}) {
+    super()
+    this.tui = tui
+    this.theme = theme
+    this.version = typeof options?.version === 'string' ? options.version : ''
+  }
+
+  setExpanded(expanded: boolean): void {
+    const next = expanded === true
+    if (next === this.expanded) return
+    this.expanded = next
+    this.tui?.requestRender?.()
+  }
+
+  private fg(token: string, text: string): string {
+    try {
+      const theme = this.theme
+      if (theme && typeof theme.fg === 'function') {
+        const out = theme.fg(token, text)
+        if (typeof out === 'string') return out
+      }
+    } catch {
+      /* 取色失败原样返回 */
+    }
+    return text
+  }
+
+  private bold(text: string): string {
+    try {
+      const theme = this.theme
+      if (theme && typeof theme.bold === 'function') {
+        const out = theme.bold(text)
+        if (typeof out === 'string') return out
+      }
+    } catch {
+      /* 加粗失败原样返回 */
+    }
+    return text
+  }
+
+  private keyLabel(binding: string, fallback: string): string {
+    try {
+      const keybindings = getKeybindings()
+      if (keybindings && typeof keybindings.getKeys === 'function') {
+        const keys = keybindings.getKeys(binding)
+        // 键位表认识这个动作就按它来（[] 表示用户清空了绑定，照实显示为空，与 pi 内置头部一致）。
+        if (Array.isArray(keys)) return keys.join('/')
+      }
+    } catch {
+      /* 键位拿不到用默认文案 */
+    }
+    return fallback
+  }
+
+  private content(): string {
+    const hint = (binding: string, description: string, fallback: string) =>
+      this.fg('dim', this.keyLabel(binding, fallback)) + this.fg('muted', ` ${description}`)
+    const raw = (key: string, description: string) =>
+      this.fg('dim', key) + this.fg('muted', ` ${description}`)
+    const title = this.fg('accent', this.bold(BRAND_NAME)) + (this.version === '' ? '' : ' ' + this.fg('dim', this.version))
+    const onboarding = this.fg(
+      'dim',
+      `${BRAND_NAME} can explain its own features and look up its docs. Ask it how to use or extend ${BRAND_NAME}.`,
+    )
+    if (this.expanded) {
+      const clearKey = this.keyLabel('app.clear', 'ctrl+c')
+      const hints = [
+        hint('app.interrupt', 'to interrupt', 'escape'),
+        hint('app.clear', 'to clear', 'ctrl+c'),
+        raw(`${clearKey} twice`, 'to exit'),
+        hint('app.exit', 'to exit (empty)', 'ctrl+d'),
+        hint('app.suspend', 'to suspend', 'ctrl+z'),
+        hint('tui.editor.deleteToLineEnd', 'to delete to end', 'ctrl+k'),
+        hint('app.thinking.cycle', 'to cycle thinking level', 'shift+tab'),
+        raw(
+          `${this.keyLabel('app.model.cycleForward', 'ctrl+p')}/${this.keyLabel('app.model.cycleBackward', 'alt+p')}`,
+          'to cycle models',
+        ),
+        hint('app.model.select', 'to select model', 'ctrl+l'),
+        hint('app.tools.expand', 'to expand tools', 'ctrl+o'),
+        hint('app.thinking.toggle', 'to expand thinking', 'ctrl+t'),
+        hint('app.editor.external', 'for external editor', 'ctrl+g'),
+        raw('/', 'for commands'),
+        raw('!', 'to run bash'),
+        raw('!!', 'to run bash (no context)'),
+        hint('app.message.followUp', 'to queue follow-up', 'ctrl+q'),
+        hint('app.message.dequeue', 'to edit all queued messages', 'alt+q'),
+        hint('app.clipboard.pasteImage', 'to paste files on macOS, images, or text', 'alt+v/ctrl+v'),
+        raw('drop files', 'to attach'),
+      ].join('\n')
+      return [title, hints, '', onboarding].join('\n')
+    }
+    const compact = [
+      hint('app.interrupt', 'interrupt', 'escape'),
+      raw(`${this.keyLabel('app.clear', 'ctrl+c')}/${this.keyLabel('app.exit', 'ctrl+d')}`, 'clear/exit'),
+      raw('/', 'commands'),
+      raw('!', 'bash'),
+      hint('app.tools.expand', 'more', 'ctrl+o'),
+    ].join(this.fg('muted', ' · '))
+    const press = this.fg(
+      'dim',
+      `Press ${this.keyLabel('app.tools.expand', 'ctrl+o')} to show full startup help.`,
+    )
+    return [title, compact, press, '', onboarding].join('\n')
+  }
+
+  render(width: number): string[] {
+    const safeWidth = Math.max(1, Math.floor(Number(width) || 1))
+    try {
+      // 每次渲染重新取色：主题切换后 invalidate 会重新走到这里，不会留下旧 ANSI 色。
+      return new Text(this.content(), 1, 0).render(safeWidth)
+    } catch {
+      return [BRAND_NAME]
+    }
+  }
+}
+
 /* -------------------------------------------------------------------- Footer */
 
 /**
@@ -3218,6 +3380,8 @@ export default function superpiEditor(pi: any): void {
   let liveEditor: SuperPiEditor | null = null
   /** 一个进程里只装一次 footer：session_switch 会再调 install，重装会叠层。 */
   let footerInstalled = false
+  /** 一个进程里只装一次启动头部；quietStartup=true 时不装（尊重隐藏头部的设置）。 */
+  let headerInstalled = false
 
   const runProjectSwitch = (ctx: any, initial: ProjectSwitchInitial = 'first') => {
     const SessionManager = (publicApi() as any)?.SessionManager ?? ctx?.SessionManager
@@ -3322,6 +3486,26 @@ export default function superpiEditor(pi: any): void {
     }
   }
 
+  const installHeader = (ctx: any) => {
+    if (headerInstalled) return
+    try {
+      if (typeof ctx?.ui?.setHeader !== 'function') return
+      let settings: any
+      try {
+        settings = ctx?.getSettings?.()
+      } catch {
+        settings = undefined
+      }
+      // pi 在 quietStartup=true 时把内置头部换成空 Text；此时不要再把头部显示出来。
+      if (settings?.quietStartup === true) return
+      headerInstalled = true
+      const version = readBrandVersion()
+      ctx.ui.setHeader((tui: any, theme: any) => new SuperPiHeader(tui, theme, { version }))
+    } catch {
+      headerInstalled = false
+    }
+  }
+
   const install = (ctx: any) => {
     if (ctx?.mode !== undefined && ctx.mode !== 'tui') return
     try {
@@ -3360,6 +3544,7 @@ export default function superpiEditor(pi: any): void {
       // 拿不到 UI（print/json 模式）或 API 变了 → 静默跳过，绝不让 pi 起不来。
       void error
     }
+    installHeader(ctx)
     installFooter(ctx)
     applyWindowTitle(ctx)
   }

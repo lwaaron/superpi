@@ -127,8 +127,8 @@ function Show-PluginState([string]$base) {
   # 结果就是这些行一行都看不见（0.4.1 修的就是这个）。
   Write-Host ("state.version = {0}" -f $state.version)
   Write-Host ("node          = {0} ({1})" -f $state.resolved.nodePath, $state.resolved.nodeSource)
-  Write-Host ("pi cli        = {0}" -f $state.resolved.cliPath)
-  Write-Host ("pi cli source = {0} version {1}" -f $state.resolved.cliSource, $state.resolved.cliVersion)
+  Write-Host ("SuperPi cli   = {0}" -f $state.resolved.cliPath)
+  Write-Host ("SuperPi cli source = {0} version {1}" -f $state.resolved.cliSource, $state.resolved.cliVersion)
   return $state
 }
 

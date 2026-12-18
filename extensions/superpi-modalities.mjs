@@ -134,7 +134,7 @@ export function resolveModelModalities(model, overrides = {}) {
     unsupported: unknownDeclared.map(id => ({
       id,
       reason: '运行时缺少该模态所需的内容块类型，无法发送',
-      reasonEn: 'Declared by the model protocol, but the pi runtime has no content block for it',
+      reasonEn: 'Declared by the model protocol, but the SuperPi runtime has no content block for it',
     })),
   }
 }

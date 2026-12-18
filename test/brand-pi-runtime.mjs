@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PI_PACKAGE, PI_VERSION } from '../src/pi-runtime.mjs'
 import { runtimeSessionOptions } from '../src/runtime-extensions.mjs'
 
@@ -136,5 +136,43 @@ console.log(JSON.stringify({ name: cfg.name, argv: process.argv.slice(1), agent:
 const src = fs.readFileSync(path.join(here, '..', 'tools', 'brand-pi-runtime.mjs'), 'utf8')
 ok(!/C:\\\\Users|C:\/Users/.test(src), '脚本里没有硬编码的 C:\\Users 路径')
 ok(src.includes('PI_PACKAGE'), '包名走 PI_PACKAGE 常量，不硬编码字符串')
+
+// ⑥ 0.75.0 用户可见文案品牌统一（包描述 / 工具描述 / 模态说明 / 面板斜杠说明 / 开发脚本提示）
+{
+  const visible = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+  ok(/SuperPi/.test(visible.description), 'R01 包描述含 SuperPi')
+  ok(!/(^|[^A-Za-z])Pi([^A-Za-z]|$)/.test(visible.description), 'R01 包描述不含独立 Pi')
+  ok(!/(^|[^A-Za-z])pi([^A-Za-z]|$)/.test(visible.description), 'R01 包描述不含独立 pi')
+
+  const delivery = fs.readFileSync(path.join(root, 'extensions', 'superpi-delivery.ts'), 'utf8')
+  ok(delivery.includes('two read-only SuperPi reviewers'), 'R02 审查工具描述用 SuperPi reviewers')
+  ok(!/(^|[^A-Za-z])Pi reviewers/.test(delivery), 'R02 不再出现 Pi reviewers')
+
+  const modalities = fs.readFileSync(path.join(root, 'extensions', 'superpi-modalities.mjs'), 'utf8')
+  ok(modalities.includes('the SuperPi runtime has no content block for it'), 'R03 模态原因用 SuperPi runtime')
+  ok(!modalities.includes('the pi runtime has no content block for it'), 'R03 不再出现 pi runtime')
+
+  const contract = await import(pathToFileURL(path.join(root, 'src', 'rpc-contract.mjs')).href)
+  eq(contract.TUI_COMMANDS.length, 27, 'R04 斜杠命令仍 27 条')
+  for (const entry of contract.TUI_COMMANDS) {
+    ok(!/(^|[^A-Za-z])Pi([^A-Za-z]|$)/.test(entry.note), 'R04 ' + entry.text + ' 说明不含独立 Pi（' + entry.note + '）')
+    ok(!/(^|[^A-Za-z])pi([^A-Za-z]|$)/.test(entry.note), 'R04 ' + entry.text + ' 说明不含独立 pi（' + entry.note + '）')
+  }
+
+  const toolChecks = [
+    ['tools/check-carriers.mjs', /SuperPi runtime unavailable/, /(^|[^A-Za-z])Pi runtime unavailable/, /pi 加载不到/, /检查该目录权限与 SuperPi 的 skillPaths 配置/],
+    ['tools/install-plugin.ps1', /WARN brand step failed/, /自称 pi/, null, null],
+    ['tools/pack-offline.mjs', /SuperPi dependency tree/, /(^|[^A-Za-z])Pi dependency tree/, null, null],
+    ['tools/restart-dsh.ps1', /SuperPi cli/, /\bpi cli\b/, null, null],
+    ['tools/verify-packed.ps1', /hoisted SuperPi/, /hoisted pi\b/, null, null],
+  ]
+  for (const [file, want, avoid, avoid2, want2] of toolChecks) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8')
+    ok(want.test(text), 'R05 ' + file + ' 使用 SuperPi 措辞')
+    ok(!avoid.test(text), 'R05 ' + file + ' 不再出现旧 Pi 措辞')
+    if (avoid2) ok(!avoid2.test(text), 'R05 ' + file + ' 不再出现旧 Pi 措辞（扩展项）')
+    if (want2) ok(want2.test(text), 'R05 ' + file + ' 使用 SuperPi 措辞（扩展项）')
+  }
+}
 
 console.log('PASS (' + checks + ' checks)')

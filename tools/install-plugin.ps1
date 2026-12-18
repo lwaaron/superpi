@@ -240,7 +240,7 @@ $brandScript = Join-Path $pluginRoot 'tools\brand-pi-runtime.mjs'
 if (Test-Path $brandScript) {
   $brandOut = & node $brandScript --apply --profile-dir $profileDir 2>&1
   $brandOut | ForEach-Object { Write-Output ('  ' + $_) }
-  if ($LASTEXITCODE -ne 0) { Write-Output '  WARN brand step failed (TUI 仍会自称 pi，但功能不受影响)' }
+  if ($LASTEXITCODE -ne 0) { Write-Output '  WARN brand step failed (命令行可能仍显示上游默认品牌，功能不受影响)' }
 } else {
   Write-Output ('  WARN 缺少 ' + $brandScript)
 }
