@@ -52,6 +52,10 @@ export const EXTENSION_FILES = [
   ['verifier', 'superpi-verifier.ts'],
   ['session-controls-protocol', 'superpi-session-controls.mjs'],
   ['session-controls', SESSION_CONTROL_FILE],
+  // 0.73.0：SuperPi 身份约束（对外身份是 SuperPi 而非 Pi）。非 TUI-only ——
+  // 面板 RPC 与命令行 TUI 都要用它，所以排在所有 before_agent_start 扩展之后，
+  // 确保 `superpi_identity` 是系统提示最末一个 section。
+  ['identity', 'superpi-identity.ts'],
   // 0.71.0：命令行窗口的 shell 输出预览（最多两行）。TUI-only；它 import
   // ./superpi-editor.ts 的时长格式化（单一真源），所以排在 editor 之后。
   ['tui-output', 'superpi-tui-output.ts', true],

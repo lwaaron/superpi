@@ -155,6 +155,12 @@ try {
   ok(typeof mod.PreviewCap === 'function', 'T12 导出 PreviewCap')
   ok(typeof mod.writeContentLineCount === 'function', 'T12 导出 writeContentLineCount')
   ok(typeof mod.capWriteCallRows === 'function' && typeof mod.capListResultRows === 'function', 'T12 导出裁剪纯函数')
+  ok(typeof mod.capShellCallRows === 'function' && typeof mod.capPlainRows === 'function', 'T12 导出调用/纯文本裁剪纯函数')
+  ok(typeof mod.capHeaderPreviewRows === 'function' && typeof mod.plainTextLineCount === 'function', 'T12 导出 edit/read 辅助')
+  ok(typeof mod.previewStageOf === 'function' && typeof mod.advancePreviewStage === 'function', 'T12 导出三态 stage 函数')
+  eq(mod.MAX_PREVIEW_ROWS, 2, 'T12 MAX_PREVIEW_ROWS = 2')
+  eq(mod.EXPANDED_PREVIEW_ROWS, 5, 'T12 EXPANDED_PREVIEW_ROWS = 5')
+  eq(mod.PREVIEW_STAGE_KEY, 'superpiPreviewStage', 'T12 PREVIEW_STAGE_KEY 固定')
 
   // T11 只 import 两个公开入口（+ 同目录 editor 的时长格式化）
   {
@@ -192,25 +198,31 @@ try {
     }
     const bash = resolver('bash', next)
     ok(bash !== base, 'T15 bash 返回包装对象')
-    eq(bash.renderCall, base.renderCall, 'T15 bash 保留 pi 的 renderCall')
+    ok(bash.renderCall !== base.renderCall && typeof bash.renderCall === 'function', 'T15 bash 包装 renderCall（多行命令三态折叠）')
     eq(bash.renderResult, mod.renderShellResult, 'T15 bash 替换 renderResult')
     eq(nextCalls, 1, 'T19 next 只调一次')
 
     const ps = resolver('powershell', () => base)
     eq(ps.renderResult, mod.renderShellResult, 'T16 powershell 同样替换 renderResult')
-    eq(ps.renderCall, base.renderCall, 'T16 powershell 保留 renderCall')
+    ok(ps.renderCall !== base.renderCall && typeof ps.renderCall === 'function', 'T16 powershell 同样包装 renderCall')
 
     const writeWrapped = resolver('write', () => base)
     ok(writeWrapped !== base, 'T17 write 返回包装对象')
-    eq(writeWrapped.renderResult, base.renderResult, 'T17 write 保留 pi 的 renderResult')
+    ok(writeWrapped.renderResult !== base.renderResult && typeof writeWrapped.renderResult === 'function', 'T17 write 包装 renderResult（错误输出也支持三态/点击）')
     ok(writeWrapped.renderCall !== base.renderCall && typeof writeWrapped.renderCall === 'function', 'T17 write 包装 renderCall')
     for (const name of ['grep', 'find', 'ls']) {
       const wrapped = resolver(name, () => base)
       ok(wrapped !== base, 'T17 ' + name + ' 返回包装对象')
-      eq(wrapped.renderCall, base.renderCall, 'T17 ' + name + ' 保留 pi 的 renderCall')
+      ok(wrapped.renderCall !== base.renderCall && typeof wrapped.renderCall === 'function', 'T17 ' + name + ' 包装 renderCall')
       ok(wrapped.renderResult !== base.renderResult && typeof wrapped.renderResult === 'function', 'T17 ' + name + ' 包装 renderResult')
     }
-    for (const name of ['read', 'edit', 'mcp__srv__tool', 'unknown_tool']) {
+    for (const name of ['read', 'edit']) {
+      const wrapped = resolver(name, () => base)
+      ok(wrapped !== base, 'T17 ' + name + ' 返回包装对象')
+      ok(wrapped.renderCall !== base.renderCall && typeof wrapped.renderCall === 'function', 'T17 ' + name + ' 包装 renderCall')
+      ok(wrapped.renderResult !== base.renderResult && typeof wrapped.renderResult === 'function', 'T17 ' + name + ' 包装 renderResult')
+    }
+    for (const name of ['mcp__srv__tool', 'unknown_tool']) {
       eq(resolver(name, () => base), base, 'T17 ' + name + ' 原样返回 next() 的同一对象')
     }
     eq(resolver('bash', () => undefined), undefined, 'T18 next() 为 undefined 时原样返回')
@@ -738,6 +750,347 @@ try {
     const expandedDef = def.renderCall(args, theme, makeContext({ args, expanded: true }))
     eq(expandedDef.clip, null, 'T58 展开态 clip 为 null')
     eq(expandedDef.render(80).length, 5, 'T58 展开态原样返回内层行')
+  }
+
+  /* ═════════════════════════════════════════════ 0.73.0：三态折叠（2 → 5 → 全部 → 2）与点击循环 */
+
+  const makeTool = (toolName, args, base, result, options = {}) => {
+    const def = resolvers[0](toolName, () => base)
+    const component = new piIndex.ToolExecutionComponent(
+      toolName,
+      'tc-lane3-' + toolName + '-' + Math.random().toString(36).slice(2),
+      args,
+      { showImages: false, outputPad: 0 },
+      { renderShell: options.renderShell ?? 'default', ...def },
+      ui,
+      process.cwd(),
+    )
+    component.markExecutionStarted()
+    component.setArgsComplete()
+    if (result) component.updateResult(result, false)
+    return component
+  }
+  const nonEmptyRows = (component, width = 80) => nonEmpty(rowsOf(component, width))
+  const rowIndexContaining = (component, needle) => {
+    const lines = component.render(80)
+    return lines.findIndex(line => plain(line).includes(needle))
+  }
+  const clickRow = (component, rowIndex, extra = {}) => {
+    const rendered = component.render(80)
+    return component.handleMouse({
+      type: 'click',
+      button: 'left',
+      x: 3,
+      y: rowIndex,
+      width: 80,
+      height: rendered.length,
+      screenX: 3,
+      screenY: rowIndex,
+      ...extra,
+    })
+  }
+
+  // C01/C02 stage 常量与纯函数
+  {
+    const state = {}
+    eq(mod.previewStageOf(state), 0, 'C02 缺失 stage 归一为 0')
+    eq(mod.previewStageOf({ [mod.PREVIEW_STAGE_KEY]: 9 }), 0, 'C02 非法 stage 归一为 0')
+    eq(mod.advancePreviewStage(state), 1, 'C02 首次推进 0→1')
+    eq(mod.advancePreviewStage(state), 2, 'C02 再次推进 1→2')
+    eq(mod.advancePreviewStage(state), 0, 'C02 第三次推进 2→0')
+    eq(mod.stagePreviewRows(0), 2, 'C01 stage0 预算 2 行')
+    eq(mod.stagePreviewRows(1), 5, 'C01 stage1 预算 5 行')
+    eq(mod.stagePreviewRows(2), Number.POSITIVE_INFINITY, 'C01 stage2 不裁剪')
+    eq(mod.capShellCallRows(['$ a', 'b', 'c', 'd'], 80, 2, n => 'H' + n).join('|'), '$ a|b|H2', 'C13 调用续行裁剪：标题 + 1 行 + 提示')
+    eq(mod.capShellCallRows(['$ a', 'b'], 80, 2, n => 'H' + n).join('|'), '$ a|b', 'C14 调用续行 ≤2 行原样')
+    eq(mod.capShellCallRows(['$ a', 'b', 'c', 'd', 'e', 'f', 'g'], 80, 5, n => 'H' + n).join('|'), '$ a|b|c|d|e|H2', 'C13 stage1 调用：标题 + 4 行 + 提示')
+    eq(mod.plainTextLineCount('a\nb\n\n'), 2, 'C20 文本行数剥除尾部空行')
+    eq(mod.plainTextLineCount('   '), 0, 'C20 空白文本 0 行')
+    const headerRows = ['edit x', '', '+1', '+2', '+3', '']
+    eq(
+      mod.capHeaderPreviewRows(headerRows, 80, 2, n => 'H' + n).join('|'),
+      'edit x||+1|H2|',
+      'C21 edit 标题 + 空行 + 1 行 diff + 提示（尾部留白保留）',
+    )
+    eq(
+      mod.capHeaderPreviewRows(['edit x', '', '+1', '+2'], 80, 5, n => 'H' + n).join('|'),
+      'edit x||+1|+2',
+      'C21 edit 预览 ≤5 行原样',
+    )
+    eq(mod.capPlainRows(['x', 'y', 'z'], 80, 2, n => 'H' + n).join('|'), 'x|H2', 'C21 纯文本块裁剪')
+  }
+
+  // C03–C09 / C22 9 行 shell 三态 + 真组件点击循环 + 全局 ctrl+o
+  {
+    const component = makeTool(
+      'bash',
+      { command: 'echo hi' },
+      baseRenderers.bash,
+      { content: [{ type: 'text', text: NINE }], details: {}, isError: false },
+    )
+    const stage0 = nonEmptyRows(component)
+    ok(stage0[0] === '$ echo hi', 'C03 真组件 stage0 调用行原样')
+    eq(stage0.filter(row => row.includes('earlier lines') || row === '结论：需要修复（--apply）。').length, 2, 'C03 stage0 预览恰 2 行')
+    ok(stage0.join('\n').includes('... (8 earlier lines,'), 'C03 stage0 提示 N=8')
+    ok(stage0.includes('结论：需要修复（--apply）。') && !stage0.includes('行 1915 message/user 1 处 Clipboard_Screenshot.png'), 'C03 stage0 只留最后一行')
+
+    const callRow = rowIndexContaining(component, '$ echo hi')
+    const click1 = clickRow(component, callRow)
+    ok(click1 && click1.handled, 'C06 左键点击调用行被组件消费')
+    const stage1 = nonEmptyRows(component)
+    ok(stage1.join('\n').includes('... (5 earlier lines,'), 'C04 stage1 提示 N=5')
+    ok(stage1.includes('p6') && stage1.includes('p7') && stage1.includes('p8') && stage1.includes('结论：需要修复（--apply）。'), 'C04 stage1 保留最后 4 行')
+    ok(!stage1.includes('p5'), 'C04 stage1 不显示更早一行')
+    eq(stage1.filter(row => !row.startsWith('$ ') && !/^Took /.test(row)).length, 5, 'C04 stage1 预览区恰 5 个非空行')
+    ok(!stage1.includes('行 1915 message/user 1 处 Clipboard_Screenshot.png'), 'C04 stage1 不显示更早中间行')
+
+    const resultRow1 = rowIndexContaining(component, '结论：需要修复')
+    ok(resultRow1 >= 0 && clickRow(component, resultRow1).handled, 'C07 点击结果行同样被消费')
+    const stage2 = nonEmptyRows(component)
+    ok(LINES_9.every(line => stage2.includes(line)), 'C05 stage2 显示全部 9 行')
+    ok(!stage2.join('\n').includes('earlier lines'), 'C05 stage2 无折叠提示')
+    ok(stage2.some(row => /Took \d+\.\d+s/.test(row)), 'C22 stage2 计时行保留')
+
+    const callRow2 = rowIndexContaining(component, '$ echo hi')
+    ok(clickRow(component, callRow2).handled, 'C06 第三次点击被消费')
+    const back = nonEmptyRows(component)
+    eq(back.length, stage0.length, 'C06 第四次点击后回到 stage0 行数')
+    ok(back.join('\n').includes('... (8 earlier lines,') && back.includes('结论：需要修复（--apply）。'), 'C06 完整循环 0→1→2→0')
+
+    // 右键 / move / press 不推进 stage
+    const before = nonEmptyRows(component).join('\n')
+    const rightResult = clickRow(component, callRow2, { button: 'right' })
+    eq(rightResult, undefined, 'C08 右键 click 不被 PreviewCap 消费')
+    ok(nonEmptyRows(component).join('\n') === before, 'C08 右键不改变 stage')
+    component.handleMouse({ type: 'move', button: 'none', x: 3, y: callRow2, width: 80, height: component.render(80).length, screenX: 3, screenY: callRow2 })
+    component.handleMouse({ type: 'press', button: 'left', x: 3, y: callRow2, width: 80, height: component.render(80).length, screenX: 3, screenY: callRow2 })
+    ok(nonEmptyRows(component).join('\n') === before, 'C08 move / press 不改变 stage')
+  }
+
+  // C09 点击结果行也能进入循环（独立组件），全局 ctrl+o 仍展开全部且点击收起回 stage0
+  {
+    const component = makeTool(
+      'bash',
+      { command: 'echo hi' },
+      baseRenderers.bash,
+      { content: [{ type: 'text', text: NINE }], details: {}, isError: false },
+    )
+    const resultRow = rowIndexContaining(component, '结论：需要修复')
+    ok(resultRow > 0 && clickRow(component, resultRow).handled, 'C07 点击结果区单独生效')
+    ok(nonEmptyRows(component).join('\n').includes('... (5 earlier lines,'), 'C07 结果区点击推到 stage1')
+
+    component.setExpanded(true)
+    const full = nonEmptyRows(component)
+    ok(LINES_9.every(line => full.includes(line)), 'C09 ctrl+o 展开全部 9 行')
+    const expandedCallRow = rowIndexContaining(component, '$ echo hi')
+    const collapse = clickRow(component, expandedCallRow)
+    ok(collapse && collapse.handled, 'C09 全局展开态点击由 pi 默认回调消费（收起）')
+    const collapsed = nonEmptyRows(component)
+    eq(component.expanded, false, 'C09 点击后 pi expanded 变回 false')
+    ok(collapsed.join('\n').includes('... (8 earlier lines,'), 'C09 收起回到初始 stage0 两行')
+  }
+
+  // C10–C12 3 行 / 2 行 / 1 行 / 空输出与窄宽度
+  {
+    const three = makeTool('bash', { command: 'echo 1' }, baseRenderers.bash, {
+      content: [{ type: 'text', text: 'a\nb\nc' }], details: {}, isError: false,
+    })
+    ok(nonEmptyRows(three).join('\n').includes('... (2 earlier lines,'), 'C10 3 行 stage0 提示 N=2')
+    clickRow(three, rowIndexContaining(three, '$ echo 1'))
+    eq(nonEmptyRows(three).filter(row => ['a', 'b', 'c'].includes(row)).length, 3, 'C10 3 行 stage1 全部出现')
+    ok(!nonEmptyRows(three).join('\n').includes('earlier lines'), 'C10 3 行 stage1 无提示')
+    clickRow(three, rowIndexContaining(three, '$ echo 1'))
+    ok(!nonEmptyRows(three).join('\n').includes('earlier lines'), 'C10 3 行 stage2 仍无提示')
+
+    for (const text of ['a\nb', 'only']) {
+      const small = makeTool('bash', { command: 'echo s' }, baseRenderers.bash, {
+        content: [{ type: 'text', text }], details: {}, isError: false,
+      })
+      const rows = nonEmptyRows(small)
+      ok(rows.some(row => row === 'a' || row === 'b' || row === 'only'), 'C11 小输出保留内容')
+      ok(!rows.join('\n').includes('earlier lines'), 'C11 ' + JSON.stringify(text) + ' 无提示')
+    }
+    const empty = makeTool('bash', { command: 'echo e' }, baseRenderers.bash, {
+      content: [], details: {}, isError: false,
+    })
+    ok(!nonEmptyRows(empty).join('\n').includes('earlier lines'), 'C11 空输出无提示不抛')
+    clickRow(empty, rowIndexContaining(empty, '$ echo e'))
+    ok(!nonEmptyRows(empty).join('\n').includes('earlier lines'), 'C11 空输出点击也无提示不抛')
+
+    const narrow = makeTool('bash', { command: 'echo n' }, baseRenderers.bash, {
+      content: [{ type: 'text', text: 'x'.repeat(100) + '\ny'.repeat(100) + '\nz'.repeat(100) }], details: {}, isError: false,
+    })
+    const narrow0 = nonEmptyRows(narrow, 20).filter(row => !row.startsWith('$ ') && !/^Took /.test(row))
+    ok(narrow0.length <= 2 && narrow0.some(row => row.includes('earlier')), 'C12 窄宽度 stage0 ≤2 行')
+    clickRow(narrow, rowIndexContaining(narrow, '$ echo n'))
+    const narrow1 = nonEmptyRows(narrow, 20).filter(row => !row.startsWith('$ ') && !/^Took /.test(row))
+    ok(narrow1.length <= 5 && narrow1.some(row => row.includes('earlier')), 'C12 窄宽度 stage1 ≤5 行（提示按宽度截断）')
+    clickRow(narrow, rowIndexContaining(narrow, '$ echo n'))
+    const narrow2 = nonEmptyRows(narrow, 20).filter(row => !row.startsWith('$ ') && !/^Took /.test(row))
+    ok(narrow2.length > 5 && !narrow2.join('\n').includes('earlier lines'), 'C12 窄宽度 stage2 显示全部视觉行')
+  }
+
+  // C13/C14 多行 bash 调用块三态
+  {
+    const command = ['node -e "', ...Array.from({ length: 8 }, (_, i) => 'line' + (i + 1)), '"'].join('\n')
+    const component = makeTool('bash', { command }, baseRenderers.bash, {
+      content: [{ type: 'text', text: 'ok' }], details: {}, isError: false,
+    })
+    const stage0 = nonEmptyRows(component)
+    ok(stage0[0] === '$ node -e "', 'C13 调用块 stage0 保留标题行')
+    ok(stage0.includes('line1'), 'C13 stage0 保留第 1 条续行')
+    ok(stage0.join('\n').includes('... (8 more lines,'), 'C13 stage0 提示 N=8（9 条续行保留 1 条）')
+    ok(!stage0.includes('line3'), 'C13 stage0 隐藏更后面的命令续行')
+    clickRow(component, rowIndexContaining(component, '$ node -e "'))
+    const stage1 = nonEmptyRows(component)
+    ok(stage1.includes('line4') && !stage1.includes('line5'), 'C13 stage1 保留前 4 条续行')
+    ok(stage1.join('\n').includes('... (5 more lines,'), 'C13 stage1 提示 N=5')
+    clickRow(component, rowIndexContaining(component, '$ node -e "'))
+    const stage2 = nonEmptyRows(component)
+    ok(Array.from({ length: 8 }, (_, i) => 'line' + (i + 1)).every(line => stage2.includes(line)), 'C13 stage2 全部命令续行出现')
+    ok(!stage2.join('\n').includes('more lines'), 'C13 stage2 无提示')
+
+    const single = makeTool('bash', { command: 'echo hi' }, baseRenderers.bash, {
+      content: [{ type: 'text', text: 'ok' }], details: {}, isError: false,
+    })
+    const callRows = nonEmptyRows(single).filter(row => row.startsWith('$ '))
+    eq(callRows.length, 1, 'C14 单行调用块 1 行')
+    ok(!nonEmptyRows(single).join('\n').includes('more lines'), 'C14 单行调用无提示')
+  }
+
+  // C15/C16 write 三态
+  {
+    const WRITE30 = Array.from({ length: 30 }, (_, i) => 'line ' + (i + 1))
+    const content = ['#!/usr/bin/env node', ...WRITE30.slice(1)].join('\n')
+    const component = makeTool('write', { path: 'demo.mjs', content }, baseRenderers.write, {
+      content: [{ type: 'text', text: 'Wrote 30 lines' }], details: {}, isError: false,
+    })
+    const stage0 = nonEmptyRows(component)
+    eq(stage0[0], 'write demo.mjs', 'C15 write stage0 调用行')
+    eq(stage0[1], '#!/usr/bin/env node', 'C15 write stage0 首行')
+    ok(stage0[2].includes('... (29 more lines, 30 total,'), 'C15 write stage0 提示 N=29 T=30')
+    clickRow(component, rowIndexContaining(component, 'write demo.mjs'))
+    const stage1 = nonEmptyRows(component)
+    ok(stage1.includes('line 4') && !stage1.includes('line 6'), 'C15 write stage1 保留前 4 行')
+    ok(stage1.some(row => row.includes('... (26 more lines, 30 total,')), 'C15 write stage1 提示 N=26 T=30')
+    clickRow(component, rowIndexContaining(component, 'write demo.mjs'))
+    const stage2 = nonEmptyRows(component)
+    ok(['#!/usr/bin/env node', ...WRITE30.slice(1)].every(line => stage2.includes(line)), 'C15 write stage2 全部 30 行')
+    ok(!stage2.join('\n').includes('more lines'), 'C15 write stage2 无提示')
+
+    const two = makeTool('write', { path: 'two.mjs', content: 'first\nsecond' }, baseRenderers.write, {
+      content: [{ type: 'text', text: 'ok' }], details: {}, isError: false,
+    })
+    eq(nonEmptyRows(two).join('|'), 'write two.mjs|first|second', 'C16 write 2 行 stage0 原样')
+    const three = makeTool('write', { path: 'three.mjs', content: 'a\nb\nc' }, baseRenderers.write, {
+      content: [{ type: 'text', text: 'ok' }], details: {}, isError: false,
+    })
+    ok(nonEmptyRows(three).some(row => row.includes('... (2 more lines, 3 total,')), 'C16 write 3 行 stage0 提示 N=2')
+    clickRow(three, rowIndexContaining(three, 'write three.mjs'))
+    ok(['write three.mjs', 'a', 'b', 'c'].every(row => nonEmptyRows(three).includes(row)), 'C16 write 3 行 stage1 全出现')
+  }
+
+  // C17–C19 grep / find / ls 三态与告警
+  {
+    const grep = makeTool('grep', { pattern: 'hit', path: 'src' }, baseRenderers.grep, {
+      content: [{ type: 'text', text: GREP_LINES.join('\n') }], details: { matchLimitReached: 50 }, isError: false,
+    })
+    const g0 = nonEmptyRows(grep)
+    ok(g0.some(row => row.includes('... (19 more lines,')), 'C17 grep stage0 提示 N=19')
+    ok(g0.includes('[Truncated: 50 matches limit]'), 'C19 grep stage0 告警保留')
+    clickRow(grep, rowIndexContaining(grep, 'grep /hit/ in src'))
+    const g1 = nonEmptyRows(grep)
+    eq(g1.filter(row => row.startsWith('src/file')).length, 4, 'C17 grep stage1 保留前 4 行')
+    ok(g1.some(row => row.includes('... (16 more lines,')), 'C17 grep stage1 提示 N=16')
+    ok(g1.includes('[Truncated: 50 matches limit]'), 'C19 grep stage1 告警保留')
+    clickRow(grep, rowIndexContaining(grep, 'grep /hit/ in src'))
+    const g2 = nonEmptyRows(grep)
+    eq(g2.filter(row => row.startsWith('src/file')).length, 20, 'C17 grep stage2 全部 20 行')
+    ok(g2.includes('[Truncated: 50 matches limit]'), 'C19 grep stage2 告警保留')
+
+    const find = makeTool('find', { pattern: '*.ts', path: '.' }, baseRenderers.find, {
+      content: [{ type: 'text', text: Array.from({ length: 9 }, (_, i) => 'dir/file' + i + '.ts').join('\n') }], details: {}, isError: false,
+    })
+    ok(nonEmptyRows(find).some(row => row.includes('... (8 more lines,')), 'C18 find stage0 提示 N=8')
+    clickRow(find, rowIndexContaining(find, 'find '))
+    ok(nonEmptyRows(find).some(row => row.includes('... (5 more lines,')) && nonEmptyRows(find).filter(row => row.startsWith('dir/file')).length === 4, 'C18 find stage1 前 4 行 + N=5')
+    clickRow(find, rowIndexContaining(find, 'find '))
+    eq(nonEmptyRows(find).filter(row => row.startsWith('dir/file')).length, 9, 'C18 find stage2 全部 9 行')
+
+    const ls = makeTool('ls', { path: '.' }, baseRenderers.ls, {
+      content: [{ type: 'text', text: Array.from({ length: 7 }, (_, i) => 'f' + i + '.txt').join('\n') }], details: {}, isError: false,
+    })
+    ok(nonEmptyRows(ls).some(row => row.includes('... (6 more lines,')), 'C18 ls stage0 提示 N=6')
+    clickRow(ls, rowIndexContaining(ls, 'ls '))
+    ok(nonEmptyRows(ls).filter(row => row.startsWith('f') && row.endsWith('.txt')).length === 4, 'C18 ls stage1 前 4 行')
+    clickRow(ls, rowIndexContaining(ls, 'ls '))
+    eq(nonEmptyRows(ls).filter(row => row.startsWith('f') && row.endsWith('.txt')).length, 7, 'C18 ls stage2 全部 7 行')
+  }
+
+  // C20 read 三态（真 read renderer，临时文件内容 20 行）
+  {
+    const tmp = tempDir('superpi-read-')
+    const filePath = path.join(tmp, 'big.txt')
+    const readLines = Array.from({ length: 20 }, (_, i) => 'line ' + (i + 1))
+    fs.writeFileSync(filePath, readLines.join('\n') + '\n', 'utf8')
+    const component = makeTool('read', { path: filePath }, baseRenderers.read, {
+      content: [{ type: 'text', text: readLines.join('\n') }], details: {}, isError: false,
+    })
+    const r0 = nonEmptyRows(component)
+    eq(r0.length, 1, 'C20 read stage0 只有标题行')
+    ok(r0[0].startsWith('read '), 'C20 read stage0 保留调用标题行')
+    clickRow(component, rowIndexContaining(component, 'read '))
+    const r1 = nonEmptyRows(component)
+    eq(r1.filter(row => /^line \d+$/.test(row)).length, 4, 'C20 read stage1 保留前 4 行')
+    ok(r1.some(row => row.includes('... (16 more lines,')), 'C20 read stage1 提示 N=16')
+    clickRow(component, rowIndexContaining(component, 'read '))
+    const r2 = nonEmptyRows(component)
+    eq(r2.filter(row => /^line \d+$/.test(row)).length, 20, 'C20 read stage2 全部 20 行')
+    ok(!r2.join('\n').includes('more lines'), 'C20 read stage2 无提示')
+  }
+
+  // C21 edit 包装（假内层行，验证标题/空行/diff 三态与点击）
+  {
+    const diffLines = Array.from({ length: 8 }, (_, i) => '+line ' + (i + 1))
+    const fakeEditBase = {
+      renderCall: (args, theme, ctx) => new piTui.Text(['edit demo.ts', '', ...diffLines].join('\n'), 0, 0),
+      renderResult: () => new piTui.Container(),
+    }
+    const component = makeTool('edit', { path: 'demo.ts' }, fakeEditBase, undefined, { renderShell: 'self' })
+    component.updateResult({ content: [], details: {}, isError: false }, false)
+    const e0 = nonEmptyRows(component)
+    ok(e0[0] === 'edit demo.ts' && e0[1] === '+line 1', 'C21 edit stage0 标题 + 首行 diff')
+    ok(e0.some(row => row.includes('... (7 more lines,')), 'C21 edit stage0 提示 N=7')
+    ok(clickRow(component, rowIndexContaining(component, 'edit demo.ts')).handled, 'C21 edit 点击被消费')
+    const e1 = nonEmptyRows(component)
+    eq(e1.filter(row => row.startsWith('+line')).length, 4, 'C21 edit stage1 前 4 行 diff')
+    ok(e1.some(row => row.includes('... (4 more lines,')), 'C21 edit stage1 提示 N=4')
+    clickRow(component, rowIndexContaining(component, 'edit demo.ts'))
+    const e2 = nonEmptyRows(component)
+    eq(e2.filter(row => row.startsWith('+line')).length, 8, 'C21 edit stage2 全部 diff 行')
+    ok(!e2.join('\n').includes('more lines'), 'C21 edit stage2 无提示')
+  }
+
+  // C23 窄宽度 stage1 提示不折成两行；C24 PreviewCap 点击调用 invalidate
+  {
+    const { component } = renderResult(NINE, { context: { state: { [mod.PREVIEW_STAGE_KEY]: 1 } } })
+    const narrowRows = nonEmpty(rowsOf(component, 20))
+    eq(narrowRows.length, 5, 'C23 窄宽度 stage1 仍 5 个非空行')
+    let invalidated = 0
+    let clicks = []
+    const cap = new mod.PreviewCap({
+      render: () => ['row'],
+      invalidate() { invalidated += 1 },
+    })
+    cap.cycle = () => { clicks.push('cycle') }
+    const handled = cap.handleMouse({ type: 'click', button: 'left' })
+    eq(handled?.handled, true, 'C24 PreviewCap 左键 click 返回 handled')
+    eq(clicks.length, 1, 'C24 左键 click 触发 cycle')
+    eq(cap.handleMouse({ type: 'click', button: 'right' }), undefined, 'C24 右键 click 不触发 cycle')
+    eq(clicks.length, 1, 'C24 右键不推进')
+    cap.cycle = null
+    eq(cap.handleMouse({ type: 'click', button: 'left' }), undefined, 'C24 cycle 为 null 时点击穿透')
+    void invalidated
   }
 
   /* ═════════════════════════════════════════════ 装载与登记 */

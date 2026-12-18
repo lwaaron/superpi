@@ -19,7 +19,7 @@
   SuperPi TUI 的工作目录（也就是 agent 干活的项目根）。默认 = 本仓库根。
 
 .PARAMETER Resume
-  pi 会话续接方式：auto（默认，--continue）/ pick（--resume 弹列表）/ new（--new）。
+  pi 会话续接方式：auto（默认，--continue）/ pick（--resume 弹列表）/ new（不带续接参数，开全新会话）。
 
 .PARAMETER Port
   DSH web 实例端口，默认 25117（与 tools/start-standalone.ps1 一致）。
@@ -267,9 +267,11 @@ if ($NoTui) {
       }
     }
   }
+  # pi CLI 没有 `--new`（实测 `Error: Unknown option: --new` 直接退出）；
+  # 开全新会话就是**不带** `--continue`/`--resume`（默认进入新会话）。
   $respArg = switch ($Resume) {
     'pick' { '--resume' }
-    'new' { '--new' }
+    'new' { '' }
     default { '--continue' }
   }
   # pi 需要真实 TTY（实测非 TTY 下直接静默退出），所以必须开一个真实控制台窗口。
@@ -286,7 +288,8 @@ if ($NoTui) {
 
   # 拼一条 cmd 命令行（node + cli + resume 参数），交给新窗口执行。
   $syncArg = if ($NoEditorExtension) { ' --superpi-skip-extension-sync' } else { '' }
-  $cmdLine = '"' + $nodePath + '" "' + $TuiLauncher + '"' + $syncArg + ' ' + $respArg
+  $resumeArg = if ($respArg -ne '') { ' ' + $respArg } else { '' }
+  $cmdLine = '"' + $nodePath + '" "' + $TuiLauncher + '"' + $syncArg + $resumeArg
 
   try {
     if ($isolatedWt) {

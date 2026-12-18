@@ -21,8 +21,9 @@
   "session-lifecycle": 19,
   "session-projects": 55,
   "timeout": 31,
-  "tui-editor": 628,
-  "tui-chrome": 161,
+  "tui-editor": 748,
+  "tui-chrome": 278,
+  "tui-identity": 39,
   "verifier": 110,
   "model-capabilities": 42,
   "runaway-guard": 45

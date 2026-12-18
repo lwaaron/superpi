@@ -18,9 +18,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { listRuntimeFiles } from '../src/runtime-files.mjs'
-import { resolveExtensionDir, EXTENSION_FILE_NAME } from '../tools/install-pi-extension.mjs'
+import { resolveExtensionDir, EXTENSION_FILE_NAME, EXTENSION_FILES } from '../tools/install-pi-extension.mjs'
 import { requireRuntime, requireTypeBox } from './preflight.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -103,7 +104,13 @@ const FRAME_RGB = extensionModule.FRAME_RGB
 const STATUS_RGB = extensionModule.STATUS_RGB
 const EDITOR_ACTIONS = extensionModule.EDITOR_ACTIONS
 const SETTINGS_COMMANDS = extensionModule.SETTINGS_COMMANDS
-const HOME_COMMAND = extensionModule.HOME_COMMAND
+const NEW_SESSION_ENV = extensionModule.NEW_SESSION_ENV
+const buildNewSessionLaunch = extensionModule.buildNewSessionLaunch
+const launchNewSessionWindow = extensionModule.launchNewSessionWindow
+const resolvePowerShellExecutable = extensionModule.resolvePowerShellExecutable
+const dispatchFooterEntry = extensionModule.dispatchFooterEntry
+const NEW_FOLDER_PROJECT_LABEL = extensionModule.NEW_FOLDER_PROJECT_LABEL
+const validateNewProjectFolder = extensionModule.validateNewProjectFolder
 const paintPathChips = extensionModule.paintPathChips
 const statusIcon = extensionModule.statusIcon
 const RUN_FRAMES = extensionModule.RUN_FRAMES
@@ -1337,13 +1344,13 @@ const columnOf = (rows, y, needle) => stripAnsi(rows[y] ?? '').indexOf(needle)
   const cases = [
     ['idle', () => resetRunState(), '○', '就绪'],
     ['running', () => markRunStart(Date.now() - 3000), null, 'Working · '],
-    ['success', () => { markRunStart(); markRunSettled() }, '✔', '本轮已结束'],
-    ['warning', () => { markRunStart(); markToolError(); markRunSettled() }, '✔', '本轮已结束 · 曾有错误'],
+    ['success', () => { markRunStart(); markRunSettled() }, '✓', '本轮已结束'],
+    ['warning', () => { markRunStart(); markToolError(); markRunSettled() }, '✓', '本轮已结束 · 曾有错误'],
     ['error', () => {
       markRunStart()
       markUndelivered({ notice: { zh: '模型响应异常，可以继续。' } })
       markRunSettled()
-    }, '✖', '模型响应异常，可以继续。'],
+    }, '✕', '模型响应异常，可以继续。'],
   ]
   for (const [phase, setup, icon, label] of cases) {
     setup()
@@ -1359,6 +1366,55 @@ const columnOf = (rows, y, needle) => stripAnsi(rows[y] ?? '').indexOf(needle)
   }
   const distinct = new Set([STATUS_RGB.idle, STATUS_RGB.success, STATUS_RGB.warning, STATUS_RGB.error].map(c => c?.join(',')))
   eq(distinct.size, 4, '空闲 / 顺利结束 / 结束带警告 / 失败四种颜色互不相同')
+  resetRunState()
+}
+
+// ②b 0.73.0：状态图标改单列文本字形（✓ / ✕），与右侧文案同一 SGR 颜色，不再偏位
+{
+  eq(statusIcon('success'), '✓', 'E01 success 图标是 ✓')
+  eq(statusIcon('warning'), '✓', 'E01 warning 图标是 ✓')
+  eq(statusIcon('error'), '✕', 'E01 error 图标是 ✕')
+  eq(statusIcon('idle'), '○', 'E01 idle 图标维持 ○')
+  ok(!/\p{Emoji}/u.test('✓') && !/\p{Emoji}/u.test('✕'), 'E02 ✓/✕ 不是 Emoji 字符（不会被表情字体抢色）')
+  eq(tuiModule.visibleWidth('✓'), 1, 'E02 ✓ 单列宽')
+  eq(tuiModule.visibleWidth('✕'), 1, 'E02 ✕ 单列宽')
+  ok(!statusIcon('success').includes('✔') && !statusIcon('error').includes('✖'), 'E02 不再使用 U+2714 / U+2716 表情字形')
+
+  resetRunState()
+  markRunStart()
+  markRunSettled()
+  {
+    const { editor } = makeEditor('')
+    const rows = editor.render(60)
+    const expected = `\x1b[38;2;${STATUS_RGB.success.join(';')}m✓ 本轮已结束\x1b[0m`
+    ok(rows[0].includes(expected), 'E03 成功图标与「本轮已结束」共用同一个 SGR 颜色段，实际 ' + JSON.stringify(rows[0]))
+    eq(tuiModule.visibleWidth(rows[0]), 60, 'E04 宽 60 上边框显示宽度等于渲染宽度（图标不偏位）')
+  }
+  {
+    const { editor } = makeEditor('')
+    const compact = stripAnsi(editor.render(22)[0])
+    ok(compact.includes('✓ 本轮已结束'), 'E04 窄 22 保留 ✓ 与本轮已结束')
+    eq(tuiModule.visibleWidth(editor.render(22)[0]), 22, 'E04 窄 22 框线宽度仍等于渲染宽度')
+  }
+  resetRunState()
+  markRunStart()
+  markToolError()
+  markRunSettled()
+  {
+    const { editor } = makeEditor('')
+    const rows = editor.render(80)
+    const expected = `\x1b[38;2;${STATUS_RGB.warning.join(';')}m✓ 本轮已结束 · 曾有错误\x1b[0m`
+    ok(rows[0].includes(expected), 'E03 警告图标与文案同样共用同一色段')
+  }
+  resetRunState()
+  markRunStart()
+  markUndelivered({ notice: { zh: '模型响应异常，可以继续。' } })
+  markRunSettled()
+  {
+    const { editor } = makeEditor('')
+    const rows = editor.render(80)
+    ok(rows[0].includes(`\x1b[38;2;${STATUS_RGB.error.join(';')}m✕ 模型响应异常，可以继续。\x1b[0m`), 'E03 异常图标与文案共用同一色段')
+  }
   resetRunState()
 }
 
@@ -1393,7 +1449,7 @@ const columnOf = (rows, y, needle) => stripAnsi(rows[y] ?? '').indexOf(needle)
   // 0.9.9 起框外只剩 settings 展开出来的子菜单；两个入口由 footer 画。
   const outside = rows.slice(boxBottom + 1)
   eq(outside.length, 0, '输入框自己的框外不再有入口行（settings/home 移到 footer）')
-  eq(EDITOR_ACTIONS.map(a => a.label).join(','), 'settings,home', '两个入口的文案与顺序')
+  eq(EDITOR_ACTIONS.map(a => a.label).join(','), 'settings,New session,home', 'E06 三个入口的文案与顺序（New session 在 home 左侧）')
 }
 
 /**
@@ -1477,10 +1533,12 @@ const makeFooterData = () => ({
   ok(first.includes('SuperPi (master)'), '第一行是 项目名 (分支)')
   ok(first.includes(SWITCH_ICON), '项目名右侧有切换图标')
   ok(first.indexOf(SWITCH_ICON) > first.indexOf('(master)'), '切换图标紧贴项目名右侧')
-  ok(first.includes('settings') && first.includes('home'), 'settings/home 与项目名同一行')
-  ok(first.trimEnd().endsWith('home'), 'settings/home 右对齐')
-  ok(!first.includes('Home'), 'home 必须小写（用户明确要求）')
-  ok(rows[0].includes(dimmed('settings')), 'settings 平时是 dim（与模型名同色）')
+  ok(first.includes('settings') && first.includes('New session') && first.includes('home'), 'E07 settings / New session / home 与项目名同一行')
+  ok(first.indexOf('settings') < first.indexOf('New session') && first.indexOf('New session') < first.indexOf('home'), 'E07 顺序 settings < New session < home')
+  ok(first.trimEnd().endsWith('home'), 'E07 入口右对齐（home 在最右）')
+  ok(!first.includes('Home'), 'E07 home 必须小写（用户明确要求）')
+  ok(!first.includes('New Session') && !first.includes('new session'), 'E07 New session 大小写严格')
+  ok(rows[0].includes(dimmed('settings')), 'E07 settings 平时是 dim（与模型名同色）')
   // 第二行：统计 + 模型名 + 档位都得在（用户报的「最底部那行没了」就是这里空掉）
   const second = stripAnsi(rows[1])
   ok(second.includes('Deepseek-V4.1-Flash'), '第二行有模型名')
@@ -1552,6 +1610,8 @@ const makeFooterData = () => ({
   }
   clickOn('settings', 0)
   eq(emitted.at(-1), 'settings', '点 settings → settings（回归：0.9.9 这里漏了 hits.push）')
+  clickOn('New session', 0)
+  eq(emitted.at(-1), 'new-session', 'E08 点 New session → new-session')
   clickOn('home', 0)
   eq(emitted.at(-1), 'home', '点 home → home')
   // 点每个词的**最后一个字符**也要中（命中区宽度算错就会漏）
@@ -1559,6 +1619,9 @@ const makeFooterData = () => ({
   const homeEnd = plain.indexOf('home') + 'home'.length - 1
   footer.handleMouse({ type: 'click', button: 'left', x: homeEnd, y: 0 })
   eq(emitted.at(-1), 'home', 'home 的最后一个字符也在命中区内')
+  const newEnd = plain.indexOf('New session') + 'New session'.length - 1
+  footer.handleMouse({ type: 'click', button: 'left', x: newEnd, y: 0 })
+  eq(emitted.at(-1), 'new-session', 'E08 New session 的最后一个字符也在命中区内')
   const setEnd = plain.indexOf('settings') + 'settings'.length - 1
   footer.handleMouse({ type: 'click', button: 'left', x: setEnd, y: 0 })
   eq(emitted.at(-1), 'settings', 'settings 的最后一个字符也在命中区内')
@@ -1680,9 +1743,9 @@ const makeFooterData = () => ({
   ok(frame().some(line => line.includes('Working · ')), '中途有错误时屏幕仍显示正在运行')
   handlers.get('message_end')({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '已完成。' }] } }, ctx)
   handlers.get('agent_settled')({ aborted: false }, ctx)
-  ok(frame().some(line => line.includes('✔ 本轮已结束 · 曾有错误')), '成功重试后，终端屏幕用勾号说明本轮已结束')
+  ok(frame().some(line => line.includes('✓ 本轮已结束 · 曾有错误')), '成功重试后，终端屏幕用勾号说明本轮已结束')
   const compact = stripAnsi(editor.render(22)[0])
-  ok(compact.includes('✔ 本轮已结束') && tuiModule.visibleWidth(compact) === 22, '窄终端保留结束状态和勾号，框线对齐')
+  ok(compact.includes('✓ 本轮已结束') && tuiModule.visibleWidth(compact) === 22, '窄终端保留结束状态和勾号，框线对齐')
   handlers.get('agent_start')({}, ctx)
   ok(frame().some(line => line.includes('Working · ')), '下一轮恢复运行状态')
   handlers.get('agent_settled')({ aborted: true }, ctx)
@@ -1758,6 +1821,7 @@ const makeFooterData = () => ({
   const plainRows = rows.map(r => stripAnsi(r))
   const expect = [
     { text: 'settings', row: 0 },
+    { text: 'New session', row: 0 },
     { text: 'home', row: 0 },
     { text: SWITCH_ICON, row: 0 },
   ]
@@ -2001,14 +2065,14 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
   ok(editor.isMenuOpen() === false, 'Esc 收起菜单')
 }
 
-// ⑥ home = /new；运行中不切（runCommand 的两条语义都还在）
+// ⑥ 通用命令提交的运行中保护（settings 菜单命令仍走 runCommand；home 不再提交 /new）
 {
   const { editor } = makeEditor('')
   const submitted = []
   editor.onSubmit = command => submitted.push(command)
-  eq(HOME_COMMAND, '/new', 'home 对应 pi 的 /new（起新会话树 = 刚启动时的界面）')
-  editor.runCommand(HOME_COMMAND)
-  eq(submitted.at(-1), HOME_COMMAND, '空闲时提交 /new')
+  editor.runCommand('/model')
+  eq(submitted.at(-1), '/model', '空闲时提交斜杠命令')
+  ok(!('HOME_COMMAND' in extensionModule), 'E09 HOME_COMMAND 死代码已移除（home 改走项目列表）')
 
   // 运行中不许切：给提示而不是静默丢弃
   const notices = []
@@ -2017,10 +2081,284 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
   busy.editor.hooks = { notify: (text, level) => notices.push(`${level}:${text}`) }
   busy.editor.onSubmit = command => submitted.push(command)
   const before = submitted.length
-  busy.editor.runCommand(HOME_COMMAND)
-  eq(submitted.length, before, '运行中不提交 /new')
+  busy.editor.runCommand('/model')
+  eq(submitted.length, before, '运行中不提交斜杠命令')
   ok(notices.length === 1 && notices[0].startsWith('warning:'), '运行中给出 warning 提示')
   resetRunState()
+}
+
+// ⑥b 0.73.0：home → 项目列表；New session → 当前目录新窗口（dispatchFooterEntry 纯分发）
+{
+  const calls = { project: 0, launch: 0, menu: 0, submitted: [] }
+  const deps = {
+    toggleMenu: () => { calls.menu += 1 },
+    submit: command => { calls.submitted.push(command) },
+    runProjectSwitch: () => { calls.project += 1 },
+    launchNewSession: () => { calls.launch += 1 },
+  }
+  ok(dispatchFooterEntry('home', {}, deps), 'E09 home 被处理')
+  eq(calls.project, 1, 'E09 home 调用项目切换（项目列表）')
+  eq(calls.launch, 0, 'E09 home 不再新开会话')
+  eq(calls.submitted.join(','), '', 'E09 home 不提交 /new')
+  ok(dispatchFooterEntry('project', {}, deps) && dispatchFooterEntry('switch', {}, deps), 'E09 project / switch 仍走项目切换')
+  eq(calls.project, 3, 'E09 project / switch / home 共用项目切换')
+  ok(dispatchFooterEntry('new-session', {}, deps), 'E14 new-session 被处理')
+  eq(calls.launch, 1, 'E14 New session 调用新窗口启动器')
+  eq(calls.submitted.length, 0, 'E14 New session 不提交消息')
+  ok(dispatchFooterEntry('settings', {}, deps), 'E15 settings 仍开菜单')
+  eq(calls.menu, 1, 'E15 settings 调用 toggleMenu')
+  ok(dispatchFooterEntry('model', {}, deps) && dispatchFooterEntry('thinking', {}, deps), 'E15 model / thinking 仍被处理')
+  eq(calls.submitted.join(','), '/model,/thinking', 'E15 model / thinking 提交对应斜杠命令')
+  eq(dispatchFooterEntry('unknown', {}, deps), false, 'E15 未知动作返回 false')
+
+  // 运行中也可点 home / new-session：它们不打断当前会话，不经过 runCommand 的 busy 拦截
+  markRunStart()
+  ok(dispatchFooterEntry('home', {}, deps), 'E15 运行中 home 仍可点')
+  ok(dispatchFooterEntry('new-session', {}, deps), 'E15 运行中 New session 仍可点')
+  eq(calls.project, 4, 'E15 运行中 home 仍走项目切换')
+  eq(calls.launch, 2, 'E15 运行中 New session 仍调用启动器')
+  eq(calls.submitted.length, 2, 'E15 运行中不会偷提交命令')
+  resetRunState()
+}
+
+// ⑥c 项目列表：新文件夹选项第一项 + 输入绝对路径进入新项目会话
+{
+  eq(NEW_FOLDER_PROJECT_LABEL, '选择新的文件夹 / Select a new folder as the project', 'E18 新文件夹选项文案与用户原文一致')
+
+  const createdFiles = []
+  const madeDirs = []
+  const makeDir = name => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), name))
+    madeDirs.push(dir)
+    return dir
+  }
+  const fakeSM = (sessions) => ({
+    CURRENT_SESSION_VERSION: 3,
+    async listAll() {
+      return sessions
+    },
+    create(cwd) {
+      const file = path.join(os.tmpdir(), 'superpi-switch-' + process.pid + '-' + Date.now() + '-' + createdFiles.length + '.jsonl')
+      createdFiles.push(file)
+      return { getSessionFile: () => file, getSessionId: () => 'sid-' + createdFiles.length, getCwd: () => cwd, getEntries: () => [] }
+    },
+  })
+  const defaultSessions = [
+    { cwd: 'D:\\work\\current', modified: new Date('2026-01-02'), path: 'c.jsonl' },
+    { cwd: 'D:\\work\\other', modified: new Date('2026-01-01'), path: 'o.jsonl' },
+  ]
+  const switched = []
+  const selected = []
+  const notifies = []
+  let inputs = []
+  let currentCwd = 'D:\\work\\current'
+  const makeSwitchCtx = pick => ({
+    sessionManager: { getCwd: () => currentCwd },
+    switchSession: async file => { switched.push(file) },
+    ui: {
+      select: async (title, labels) => {
+        selected.push({ title, labels })
+        return pick(labels)
+      },
+      input: async (title, placeholder) => {
+        selected.push({ inputTitle: title, placeholder })
+        return inputs.shift()
+      },
+      notify: (message, level) => { notifies.push({ message, level }) },
+    },
+  })
+  try {
+    const sm = fakeSM(defaultSessions)
+    const okResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[2]), sm)
+    eq(okResult.switched, true, 'E10 选中另一个项目 → switched')
+    eq(okResult.cwd, 'D:\\work\\other', 'E10 返回目标项目 cwd')
+    ok(selected[0].title.includes('项目'), 'E10 ui.select 标题是项目列表')
+    eq(selected[0].labels[0], NEW_FOLDER_PROJECT_LABEL, 'E18 新文件夹选项在列表第一个位置')
+    ok(selected[0].labels[1].includes('● '), 'E18 当前项目紧随新文件夹选项（带 ● 标记）')
+    ok(selected[0].labels[2].includes('○ '), 'E18 其它项目按原顺序排列')
+    eq(switched.length, 1, 'E10 ctx.switchSession 被调用一次')
+    ok(createdFiles.some(file => fs.existsSync(file)), 'E10 目标项目空会话文件已写入')
+
+    const sameResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[1]), sm)
+    eq(sameResult.switched, false, 'E10 选当前项目不切换')
+    ok(String(sameResult.message).includes('已经在'), 'E10 选当前项目给出提示')
+    const cancelResult = await extensionModule.switchProjectVia(makeSwitchCtx(() => undefined), sm)
+    eq(cancelResult.switched, false, 'E10 取消选择不切换')
+    eq(switched.length, 1, 'E10 取消/当前项目不调用 switchSession')
+
+    // 校验纯函数：绝对路径 / 引号 / 不存在 / 文件 / 相对路径
+    const target = makeDir('superpi-newproj-')
+    const fileTarget = path.join(target, 'a.txt')
+    fs.writeFileSync(fileTarget, 'x')
+    eq(validateNewProjectFolder(target).ok, true, 'E18 合法目录通过')
+    eq(validateNewProjectFolder('"' + target + '"').path, path.resolve(target), 'E18 成对引号被剥除')
+    eq(validateNewProjectFolder('  ' + target + path.sep + '  ').path, path.resolve(target), 'E18 首尾空白与尾分隔符规范化')
+    ok(!validateNewProjectFolder('relative\\dir').ok, 'E18 相对路径被拒')
+    ok(validateNewProjectFolder('relative\\dir').message.includes('绝对路径'), 'E18 相对路径提示绝对路径')
+    ok(!validateNewProjectFolder(path.join(target, 'nope')).ok, 'E18 不存在的目录被拒')
+    ok(validateNewProjectFolder(path.join(target, 'nope')).message.includes('文件夹不存在'), 'E18 不存在提示文件夹不存在')
+    ok(!validateNewProjectFolder(fileTarget).ok, 'E18 文件不是文件夹被拒')
+    ok(validateNewProjectFolder('').message.includes('绝对路径'), 'E18 空输入被拒')
+    ok(validateNewProjectFolder(null).message.includes('绝对路径'), 'E18 非字符串被拒')
+
+    // 选择第一项 → 输入新文件夹绝对路径 → 进入该文件夹项目的新会话
+    inputs = ['"' + target + '"']
+    const newResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    eq(newResult.switched, true, 'E18 选择新文件夹并输入合法路径 → switched')
+    eq(newResult.cwd, path.resolve(target), 'E18 返回规范化的目标文件夹')
+    ok(selected.at(-1).inputTitle.includes('绝对路径'), 'E18 弹出输入框要求绝对路径')
+    const lastFile = switched.at(-1)
+    const header = JSON.parse(fs.readFileSync(lastFile, 'utf8').split('\n')[0])
+    eq(header.cwd, path.resolve(target), 'E18 新会话 header.cwd 是输入文件夹')
+
+    // 无效输入循环提示错误，重新输入直到合法或取消
+    const target2 = makeDir('superpi-newproj2-')
+    inputs = ['relative\\path', path.join(target2, 'missing'), fileTarget, target2]
+    const beforeNotices = notifies.length
+    const loopResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    eq(loopResult.switched, true, 'E18 无效输入后重新输入合法路径成功')
+    eq(loopResult.cwd, path.resolve(target2), 'E18 进入合法目标文件夹')
+    eq(notifies.length - beforeNotices, 3, 'E18 三类无效输入各提示一次错误')
+    ok(notifies.slice(beforeNotices).every(item => item.level === 'error'), 'E18 错误提示 level=error')
+
+    inputs = []
+    const cancelInput = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    eq(cancelInput.switched, false, 'E18 取消路径输入不切换')
+    eq(switched.length, 3, 'E18 取消输入不调用 switchSession')
+
+    // 输入当前项目路径：提示已经在
+    const currentDir = makeDir('superpi-currentproj-')
+    currentCwd = currentDir
+    inputs = [currentDir]
+    const sameFolder = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), sm)
+    eq(sameFolder.switched, false, 'E18 输入当前项目文件夹不切换')
+    ok(String(sameFolder.message).includes('已经在'), 'E18 输入当前项目给出已经在提示')
+    currentCwd = 'D:\\work\\current'
+
+    // 没有任何历史项目时仍能选择新文件夹（第一项唯一）
+    const target3 = makeDir('superpi-newproj3-')
+    inputs = [target3]
+    const emptySM = fakeSM([])
+    const emptyResult = await extensionModule.switchProjectVia(makeSwitchCtx(labels => labels[0]), emptySM)
+    eq(emptyResult.switched, true, 'E18 无历史项目时新文件夹选项仍可用')
+    eq(emptyResult.cwd, path.resolve(target3), 'E18 无历史项目时进入输入文件夹')
+    eq(selected.filter(entry => entry.labels).at(-1).labels.join('|'), NEW_FOLDER_PROJECT_LABEL, 'E18 无历史项目时列表只有新文件夹选项')
+  } finally {
+    for (const file of createdFiles) {
+      try { fs.unlinkSync(file) } catch { /* 已删 */ }
+    }
+    for (const dir of madeDirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
+    }
+  }
+}
+
+// ⑥d 0.73.0：New session 启动参数与隐藏宿主异步启动
+{
+  const launch = buildNewSessionLaunch({ pluginRoot: root, cwd: 'D:\\work\\x', platform: 'win32' })
+  ok(launch !== null, 'E12 buildNewSessionLaunch 返回参数')
+  eq(
+    JSON.stringify(launch.args),
+    JSON.stringify([
+      '-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(root, 'tools', 'launch-both.ps1'),
+      '-NoWeb', '-Resume', 'new', '-WorkDir', 'D:\\work\\x',
+    ]),
+    'E12 参数完整：-NoWeb -Resume new -WorkDir cwd',
+  )
+  eq(buildNewSessionLaunch({ pluginRoot: '', cwd: 'D:\\work\\x', platform: 'win32' }), null, 'E12 缺 pluginRoot 返回 null')
+  eq(buildNewSessionLaunch({ pluginRoot: root, cwd: '', platform: 'win32' }), null, 'E12 缺 cwd 返回 null')
+  eq(buildNewSessionLaunch({ pluginRoot: root, cwd: 'x', platform: 'linux' }), null, 'E12 非 Windows 返回 null')
+  eq(NEW_SESSION_ENV, 'SUPERPI_PLUGIN_ROOT', 'E12 环境变量名固定')
+
+  const spawned = []
+  let unrefCount = 0
+  const fakeChild = { pid: 4321, on() {}, unref() { unrefCount += 1 } }
+  const fakeSpawn = (command, args, options) => {
+    spawned.push({ command, args, options })
+    return fakeChild
+  }
+  const okLaunch = launchNewSessionWindow({
+    cwd: 'D:\\work\\x',
+    env: { SUPERPI_PLUGIN_ROOT: root, SystemRoot: 'C:\\Windows', PATH: '' },
+    platform: 'win32',
+    shellExe: 'C:\\Tools\\pwsh.exe',
+    spawnImpl: fakeSpawn,
+  })
+  eq(okLaunch.ok, true, 'E13 launchNewSessionWindow 成功')
+  eq(okLaunch.pid, 4321, 'E13 返回子进程 pid')
+  eq(spawned.length, 1, 'E13 spawn 调用一次')
+  eq(spawned[0].command, 'C:\\Tools\\pwsh.exe', 'E13 使用脚本宿主')
+  eq(spawned[0].options.cwd, 'D:\\work\\x', 'E13 工作目录 = 当前项目')
+  ok(!spawned[0].options.detached, 'E13 不设 detached（Windows 下 detached + 隐藏宿主实测不执行）')
+  eq(spawned[0].options.stdio, 'ignore', 'E13 stdio ignore（不阻塞 UI）')
+  eq(spawned[0].options.windowsHide, true, 'E13 隐藏宿主窗口（启动器自己开真实 TUI 窗口）')
+  eq(unrefCount, 1, 'E13 子进程 unref')
+  eq(spawned[0].args.join('|').includes('-WorkDir|D:\\work\\x'), true, 'E13 启动器收到当前目录')
+
+  const missing = launchNewSessionWindow({
+    cwd: 'D:\\work\\x', env: {}, platform: 'win32', spawnImpl: fakeSpawn,
+  })
+  eq(missing.ok, false, 'E13 缺 SUPERPI_PLUGIN_ROOT 返回错误')
+  ok(String(missing.message).includes('SUPERPI_PLUGIN_ROOT'), 'E13 错误信息点明缺少的环境变量')
+  eq(spawned.length, 1, 'E13 缺环境变量时不 spawn')
+
+  const boom = launchNewSessionWindow({
+    cwd: 'D:\\work\\x',
+    env: { SUPERPI_PLUGIN_ROOT: root },
+    platform: 'win32',
+    spawnImpl: () => { throw new Error('spawn boom') },
+  })
+  eq(boom.ok, false, 'E13 spawn 异常不抛')
+  ok(String(boom.message).includes('spawn boom'), 'E13 返回 spawn 错误信息')
+
+  const ps = resolvePowerShellExecutable({ SystemRoot: 'C:\\Windows', PATH: '' })
+  ok(/powershell\.exe$/i.test(ps), 'E13 无 pwsh 时回落 Windows PowerShell 路径')
+}
+
+// ⑥e 0.73.0：superpi-cli 注入 SUPERPI_PLUGIN_ROOT（真子进程）；launch-both 不再传 --new
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'superpi-root-env-'))
+  try {
+    const probe = path.join(tmp, 'probe.mjs')
+    fs.writeFileSync(probe, "process.stdout.write(JSON.stringify({ root: process.env.SUPERPI_PLUGIN_ROOT ?? null }))\n", 'utf8')
+    const baseEnv = { ...process.env, SUPERPI_CLI_PATH: probe, SUPERPI_CODING_AGENT_DIR: path.join(tmp, 'agent') }
+    delete baseEnv.PI_CODING_AGENT_DIR
+    delete baseEnv.SUPERPI_PLUGIN_ROOT
+    delete baseEnv.PI_SKIP_VERSION_CHECK
+    const run = extra => JSON.parse(execFileSync(process.execPath, [path.join(root, 'src', 'superpi-cli.mjs'), '--help'], {
+      cwd: root,
+      env: { ...baseEnv, ...extra },
+      encoding: 'utf8',
+      timeout: 20000,
+      windowsHide: true,
+    }))
+    const implicit = run({})
+    eq(path.resolve(String(implicit.root)), path.resolve(root), 'E11 未设置时注入当前插件根目录')
+    const explicit = run({ SUPERPI_PLUGIN_ROOT: 'C:/custom-root' })
+    eq(explicit.root, 'C:/custom-root', 'E11 显式非空值保留')
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
+  }
+
+  const cliSource = fs.readFileSync(path.join(root, 'src', 'superpi-cli.mjs'), 'utf8')
+  const at = cliSource.indexOf('process.env.SUPERPI_PLUGIN_ROOT = pluginRoot')
+  const loadAt = cliSource.indexOf('await import(pathToFileURL(runtime.cliPath).href)')
+  ok(at !== -1 && loadAt !== -1 && at < loadAt, 'E11 SUPERPI_PLUGIN_ROOT 赋值早于 pi 入口 import')
+
+  const launchSource = fs.readFileSync(path.join(root, 'tools', 'launch-both.ps1'), 'utf8')
+  ok(!launchSource.includes("'--new'"), 'E16 launch-both.ps1 不再传 --new')
+  ok(launchSource.includes("'new' { '' }"), 'E16 -Resume new 分支为空参（不传续接参数）')
+  const argsModule = await import(pathToFileURL(path.join(pi.packageDir, 'dist', 'cli', 'args.js')).href)
+  const parsedNew = argsModule.parseArgs(['--new'])
+  ok(parsedNew.unknownFlags instanceof Map && parsedNew.unknownFlags.has('new'), 'E16 pi CLI 事实：--new 进入 unknownFlags（会被报 Unknown option: --new）')
+  const parsedDefault = argsModule.parseArgs([])
+  ok(parsedDefault.unknownFlags.size === 0 && !parsedDefault.continue && !parsedDefault.resume, 'E16 不带续接参数即进入新会话')
+
+  const names = EXTENSION_FILES.map(file => file.name)
+  ok(names.indexOf('superpi-rules.ts') >= 0 && names.indexOf('superpi-rules.ts') < names.indexOf('superpi-identity.ts'), 'E17 安装清单：identity 排在 rules 之后')
+  const identityEntry = EXTENSION_FILES.find(file => file.name === 'superpi-identity.ts')
+  ok(identityEntry && identityEntry.tuiOnly !== true, 'E17 identity 非 tuiOnly')
 }
 
 // ⑦ Esc 先关菜单
@@ -2056,7 +2394,7 @@ const guardLogModule = await import(pathToFileURL(path.join(root, 'extensions', 
       ok(owner.length === 1 && owner[0].source.includes('registerCommand'), `${expected} 真的调用了 registerCommand（否则菜单点了没反应）`)
     }
   }
-  ok(piSource.includes('text === "/new"'), 'pi 里仍然有 /new（home 的目标）')
+  ok(piSource.includes('text === "/new"'), 'pi 里仍然有 /new（与 home 无关的事实核对）')
   // 每一条都要标 source，否则下一个人又把自造命令加进「pi 的命令」那一类。
   ok(SETTINGS_COMMANDS.every(item => item.source === 'pi' || item.source === 'superpi'), '每一条都标了 source（pi / superpi）')
   eq(SETTINGS_COMMANDS.filter(item => item.source === 'pi').length, 4, 'pi 自带四条（settings/model/thinking/scoped-models）')

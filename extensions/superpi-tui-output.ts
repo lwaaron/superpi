@@ -1,37 +1,21 @@
 /**
- * superpi-tui-output —— 命令行窗口（pi TUI）的工具输出预览策略（0.71.0，0.72.0 扩展）。
+ * superpi-tui-output —— 命令行窗口（pi TUI）的绿色工具块预览与点击策略（0.71.0 / 0.72.0 / 0.73.0）。
  *
- * 需求（用户 2026-12-18 截图批注）：绿色背景的工具输出块「最多保留两行，中间过程默认不显示」。
- * pi 的折叠预览各自写死行数且没有任何设置项可调：
- *   · `bash` / `powershell`：5 个视觉行 + 1 行折叠提示 = 6 行（`BASH_PREVIEW_LINES = 5`）
- *   · `write`：`renderCall` 里预览文件内容前 10 行 + `... (N more lines, T total, …)`
- *   · `grep` 15 行 / `find` 20 行 / `ls` 20 行的结果预览（`renderResult`）
- * 0.71.0 只覆盖了 shell 输出；真机复核发现同一屏里 `write` 的绿块仍是 10 行，0.72.0 起
- * 全部带折叠预览的内置工具走同一个「预览区最多 2 个视觉行」上限（`MAX_PREVIEW_ROWS = 2`）。
+ * 需求（用户 2026-12-18 截图批注）：绿色背景的块「最多显示两行必要数据，其它折叠，
+ * 点击之后展开，再点击展开全部，再点击回到初始化两行」。pi 的折叠预览各自写死行数且
+ * 没有任何设置项可调（shell 5 行 / write 10 行 / grep 15 行 / find、ls 20 行）。
  *
- * 做法：**走 pi 官方扩展点 `pi.registerToolRenderer(resolver)`**
- *（docs/extensions.md：「Choose how calls to any tool are drawn」）：
- *   · `bash` / `powershell`：换 `renderResult`（自己画输出与提示，见 `renderShellResult`）
- *   · `write` / `grep` / `find` / `ls`：给 pi 原 renderer 的产出套一层 `PreviewCap`
- *     外包装组件（保留语法高亮、告警、缓存、展开态），只裁剪折叠态的预览行
- *   · 其余工具（`read` / `edit` / MCP / 未知）原样透传 `next()`
- * 不改 pi 任何文件，不碰 node_modules。
+ * 0.73.0 三态（按一次工具执行共享 `context.state.superpiPreviewStage`，call + result 同步）：
+ *   · stage 0 折叠：预览区 ≤ 2 个视觉行（含提示行）
+ *   · stage 1 展开：预览区 ≤ 5 个视觉行（含提示行）
+ *   · stage 2 全部：不裁剪
+ * 左键点击任意绿色区域循环 `0 → 1 → 2 → 0`（`PreviewCap.handleMouse` 拦截左键 click，
+ * 推进 stage 后调 `context.invalidate()` 重绘）；`press` / 移动 / 右键都放行给 pi；
+ * `ctrl+o`（`expanded=true`）仍是全局展开全部，并把本地 stage 归零。
  *
- * 折叠态规则（预览区不含调用标题行 / 告警行 / 计时行）：
- *   · 预览 ≤ 2 个视觉行 → 原样显示（不出现提示行）
- *   · 超出 → 第 1 行是各自的折叠提示（shell：`... (N earlier lines, …)`；
- *     write：`... (N more lines, T total, …)`；grep/find/ls：`... (N more lines, …)`），
- *     第 2 行是内容：shell 取**最后一个**视觉行（结论），其余取**第一个**视觉行。
- * 展开态（`ctrl+o`，`expanded === true`）不截断：全部输出照旧显示。
- *
- * 其余行为逐项保留 pi 原生渲染的口径（少一项都算能力退化）：`toolOutput` 主题色、
- * `Spacer(1)`、`Took` / `Elapsed` 计时、截断告警（`[Full output: …]` / `[Truncated: …]`）、
- * `fullOutputPath` 尾部回显先剥离再预览、图片回退文本、ANSI/二进制控制字符/`\r` 清理、
- * write 的调用标题与语法高亮、list 工具的 `[Truncated: …]` 告警。
- *
- * 只 import 两个官方公开入口：`@earendil-works/pi-coding-agent` /
- * `@earendil-works/pi-tui`（不引用 dist 内部路径）。TUI-only：进 `EXTENSION_FILES`
- * 时标 `tuiOnly: true`，RPC 子进程不加载它（`rpcExtensionArgs`）。
+ * 范围覆盖所有内置工具的默认绿色壳：`bash` / `powershell`（多行调用块 + 结果）、
+ * `write`、`read`、`grep` / `find` / `ls`、`edit`（自绘 diff 也套同一裁剪与点击循环）。
+ * 内层一律仍是 pi 原生 renderer（只套外包装 / 裁剪），保留语法高亮、告警、计时、缓存与展开态。
  */
 
 import { DEFAULT_MAX_BYTES, formatSize, keyHint, truncateToVisualLines } from '@earendil-works/pi-coding-agent'
@@ -47,8 +31,83 @@ import {
 } from '@earendil-works/pi-tui'
 import { formatRunDuration } from './superpi-editor.ts'
 
-/** 折叠态工具预览区最多占用的视觉行数（含折叠提示行；不含调用标题行/告警/计时）。 */
+/** 折叠态（stage 0）预览区最多占用的视觉行数（含折叠提示行；不含调用标题行/告警/计时）。 */
 export const MAX_PREVIEW_ROWS = 2
+
+/** 展开态（stage 1）预览区最多占用的视觉行数（含折叠提示行）。 */
+export const EXPANDED_PREVIEW_ROWS = 5
+
+/** 三态 stage 存在每次工具执行的共享 `context.state` 里（renderCall 与 renderResult 共用）。 */
+export const PREVIEW_STAGE_KEY = 'superpiPreviewStage'
+export type PreviewStage = 0 | 1 | 2
+
+/** 读取当前 stage（缺失/非法一律归一为 0 折叠态）。 */
+export function previewStageOf(state: any): PreviewStage {
+  const raw = state !== null && typeof state === 'object' ? state[PREVIEW_STAGE_KEY] : undefined
+  return raw === 1 || raw === 2 ? raw : 0
+}
+
+/** 点击循环：0 折叠 → 1 展开 → 2 全部 → 0。 */
+export function advancePreviewStage(state: any): PreviewStage {
+  const current = previewStageOf(state)
+  const next = ((current + 1) % 3) as PreviewStage
+  if (state !== null && typeof state === 'object') state[PREVIEW_STAGE_KEY] = next
+  return next
+}
+
+/** stage 对应的预览行预算（stage 2 返回 Infinity = 不裁剪）。 */
+export function stagePreviewRows(stage: number): number {
+  if (stage >= 2) return Number.POSITIVE_INFINITY
+  return stage === 1 ? EXPANDED_PREVIEW_ROWS : MAX_PREVIEW_ROWS
+}
+
+/** 确保 `context.state` 是可写的共享对象；拿不到时退化为临时对象（不抛）。 */
+function stateOf(context: any): any {
+  if (context !== null && typeof context === 'object') {
+    if (context.state === null || typeof context.state !== 'object') {
+      try {
+        context.state = {}
+      } catch {
+        /* 只读 context：返回临时对象 */
+      }
+    }
+    if (context.state !== null && typeof context.state === 'object') return context.state
+  }
+  return {}
+}
+
+/**
+ * 计算本次渲染的 stage 与「是否由 ctrl+o 全局展开」。
+ * 全局展开时显示全部，并把本地 stage 归零 —— 之后 ctrl+o 收起（或点击被 pi 默认收起）
+ * 回到的是初始折叠两行，而不是上次点击留下的中间态。
+ */
+function stageStateOf(state: any, expanded: boolean): { stage: PreviewStage; globalExpanded: boolean } {
+  if (expanded) {
+    if (state !== null && typeof state === 'object') state[PREVIEW_STAGE_KEY] = 0
+    return { stage: 2, globalExpanded: true }
+  }
+  return { stage: previewStageOf(state), globalExpanded: false }
+}
+
+/** 左键 click 才推进 stage（press/move/右键都放行给 pi，右键是 Windows 粘贴手势）。 */
+function isLeftClick(event: any): boolean {
+  if (!event || event.type !== 'click') return false
+  const button = event.button
+  return button === undefined || button === 'left' || button === 0
+}
+
+/** 生成点击循环回调；全局展开态下返回 null（让点击穿透到 pi 的收起）。 */
+function makeCycle(state: any, context: any, globalExpanded: boolean): (() => void) | null {
+  if (globalExpanded) return null
+  return () => {
+    advancePreviewStage(state)
+    try {
+      context?.invalidate?.()
+    } catch {
+      /* 重绘请求失败不影响状态推进 */
+    }
+  }
+}
 
 /** 二进制/控制字符清理：口径同 pi 的 `sanitizeBinaryOutput`（保留 \t \n \r）。 */
 const BINARY_CONTROL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFF9-\uFFFB]/g
@@ -187,13 +246,23 @@ export function shellTimerText(context: any, isPartial: boolean): string | undef
 
 /**
  * 替换 pi 内置的 shell 结果渲染器（`bash` / `powershell` 共用）。
- * 返回 pi-tui 的 `Container`（壳子与绿色背景仍由 `ToolExecutionComponent` 画，这里只管内容）。
+ *
+ * 三态（0 折叠 2 行 / 1 展开 5 行 / 2 全部）与点击循环由 `PreviewCap` 承载：
+ * 返回的外包装组件接管左键 click、推进共享 `context.state` 的 stage 并 `invalidate()` 重绘；
+ * 壳子与绿色背景仍由 `ToolExecutionComponent` 画，这里只管内容。
  */
 export function renderShellResult(result: any, options: any, theme: any, context: any): any {
   const isPartial = options?.isPartial === true
-  const expanded = options?.expanded === true
+  const state = stateOf(context)
+  const expanded = options?.expanded === true || context?.expanded === true
+  const { stage, globalExpanded } = stageStateOf(state, expanded)
   const timerText = shellTimerText(context, isPartial)
-  const component: any = context?.lastComponent ?? new Container()
+  const previous = context?.lastComponent
+  const component: any = previous instanceof PreviewCap
+    ? previous.inner
+    : previous && typeof previous.clear === 'function'
+      ? previous
+      : new Container()
   component.clear()
 
   const details = result?.details
@@ -205,14 +274,14 @@ export function renderShellResult(result: any, options: any, theme: any, context
       .split('\n')
       .map((line: string) => theme.fg('toolOutput', line))
       .join('\n')
-    if (expanded) {
+    if (stage === 2) {
       component.addChild(new Text(`\n${styledOutput}`, 0, 0))
     } else {
       component.addChild(new Spacer(1))
       component.addChild(
         new ShellOutputPreview(
           styledOutput,
-          MAX_PREVIEW_ROWS,
+          stagePreviewRows(stage),
           (hidden) =>
             theme.fg('muted', `... (${hidden} earlier lines,`) +
             ` ${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`,
@@ -239,10 +308,16 @@ export function renderShellResult(result: any, options: any, theme: any, context
   }
   if (timerText) component.addChild(new Text(`\n${theme.fg('muted', timerText)}`, 0, 0))
   component.invalidate?.()
-  return component
+
+  const cap = previewCapOf(context)
+  cap.inner = component
+  cap.clip = null
+  cap.cycle = makeCycle(state, context, globalExpanded)
+  cap.resetCache()
+  return cap
 }
 
-/* ------------------------------------------- 其它工具的折叠预览上限（0.72.0） */
+/* ------------------------------------------- 其它工具的预览裁剪（0.72.0 起；0.73.0 扩至三态） */
 
 function str(value: unknown): string | null {
   if (typeof value === 'string') return value
@@ -287,46 +362,136 @@ export function writeContentLineCount(content: unknown): number {
   return end
 }
 
+/** 文本逻辑行数（去 CR、去尾部空行；空文本 0），供 read 等按行数算 hidden。 */
+export function plainTextLineCount(text: unknown): number {
+  if (typeof text !== 'string' || text.trim() === '') return 0
+  const lines = text.replace(/\r/g, '').split('\n')
+  let end = lines.length
+  while (end > 0 && lines[end - 1].trim() === '') end -= 1
+  return end
+}
+
 /**
- * write 折叠态裁剪（纯函数）：`rows` 来自 pi `renderCall` 的渲染结果
- *（调用标题行、空行、内容前 10 行、可选的 pi 自己的提示）。
- * 预算：调用标题行之后的内容预览最多 `MAX_PREVIEW_ROWS` 个视觉行（含提示行）。
- *   · 内容预览 ≤ 2 行 → 原样返回
- *   · 内容预览 > 2 行 → 调用标题 + 空行 + 第 1 个内容视觉行 + 自己的提示
- *     （hidden = 总逻辑行 − 1，total = 总逻辑行）
- *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 2 个视觉行，不编造 `(0 more lines)`
+ * write 折叠/展开态裁剪（纯函数）：`rows` 来自 pi `renderCall` 的渲染结果
+ *（调用标题行、空行、内容前 N 行、可选的 pi 自己的提示）。
+ * 预算：调用标题行之后的内容预览最多 `maxRows` 个视觉行（含提示行）。
+ *   · 内容预览 ≤ maxRows 行 → 原样返回
+ *   · 内容预览 > maxRows 行 → 调用标题 + 空行 + 前 `maxRows-1` 个内容视觉行 + 自己的提示
+ *     （hidden = 总逻辑行 − 保留行数，total = 总逻辑行）
+ *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 maxRows 个视觉行，不编造 `(0 more lines)`
  */
 export function capWriteCallRows(
   rows: string[],
   width: number,
   totalLines: number,
   formatHint: (hidden: number) => string,
+  maxRows: number = MAX_PREVIEW_ROWS,
 ): string[] {
   if (!Array.isArray(rows) || rows.length === 0 || totalLines <= 0) return rows
+  const limit = Math.max(1, Math.floor(maxRows))
   const blank = rows.findIndex(row => plainRow(row) === '')
   if (blank === -1) return rows
   const header = rows.slice(0, blank + 1)
   const preview = rows.slice(blank + 1)
-  if (preview.length <= MAX_PREVIEW_ROWS) return rows
-  if (totalLines <= 1) return [...header, ...preview.slice(0, MAX_PREVIEW_ROWS)]
-  return [...header, preview[0], truncateToWidth(formatHint(totalLines - 1), width, '...')]
+  if (preview.length <= limit) return rows
+  if (totalLines <= 1) return [...header, ...preview.slice(0, limit)]
+  const keep = Math.max(0, limit - 1)
+  if (keep === 0) return [...header, truncateToWidth(formatHint(totalLines), width, '...')]
+  return [...header, ...preview.slice(0, keep), truncateToWidth(formatHint(totalLines - keep), width, '...')]
 }
 
 /**
- * grep / find / ls 的折叠态裁剪（纯函数）：`rows` 来自 pi `renderResult` 的渲染结果
- *（首部空行、最多 15/20 行内容、可选的 pi 提示行、尾部可选告警行 `[Truncated: …]`）。
+ * 调用行（标题行 + 续行）的裁剪（纯函数）：第 1 个视觉行是标题/首行，始终保留；
+ * 其后续行按预览预算裁剪（`maxRows` 含提示行）。
+ * 用于多行 shell 命令（`$ node -e "…"`）与其它单行调用的超长折行。
+ */
+export function capShellCallRows(
+  rows: string[],
+  width: number,
+  maxRows: number,
+  formatHint: (hidden: number) => string,
+): string[] {
+  if (!Array.isArray(rows) || rows.length <= 1) return rows
+  const limit = Math.max(1, Math.floor(maxRows))
+  const rest = rows.slice(1)
+  if (rest.length <= limit) return rows
+  const keep = Math.max(0, limit - 1)
+  if (keep === 0) return [rows[0], truncateToWidth(formatHint(rest.length), width, '...')]
+  return [rows[0], ...rest.slice(0, keep), truncateToWidth(formatHint(rest.length - keep), width, '...')]
+}
+
+/** 无标题行的纯文本块裁剪（纯函数）：保留首行/前几行 + 提示行。 */
+export function capPlainRows(
+  rows: string[],
+  width: number,
+  maxRows: number,
+  formatHint: (hidden: number) => string,
+): string[] {
+  if (!Array.isArray(rows) || rows.length === 0) return rows
+  const limit = Math.max(1, Math.floor(maxRows))
+  if (rows.length <= limit) return rows
+  const keep = Math.max(0, limit - 1)
+  if (keep === 0) return [truncateToWidth(formatHint(rows.length), width, '...')]
+  return [...rows.slice(0, keep), truncateToWidth(formatHint(rows.length - keep), width, '...')]
+}
+
+/**
+ * 标题 + 空行 + 正文块（`write` 之外的 `edit` 自绘 diff / 错误输出）的裁剪（纯函数）：
+ * 首个「标题行 + 空行」之后是正文预览，尾部空行（`Box` 的底部留白）原样保留。
+ */
+export function capHeaderPreviewRows(
+  rows: string[],
+  width: number,
+  maxRows: number,
+  formatHint: (hidden: number) => string,
+  styleHint?: (row: string, width: number) => string,
+): string[] {
+  if (!Array.isArray(rows) || rows.length === 0) return rows
+  const limit = Math.max(1, Math.floor(maxRows))
+  let blank = -1
+  for (let i = 1; i < rows.length; i += 1) {
+    if (plainRow(rows[i]) === '') {
+      blank = i
+      break
+    }
+  }
+  const headerEnd = blank === -1 ? 1 : blank + 1
+  const header = rows.slice(0, headerEnd)
+  const tailRaw = rows.slice(headerEnd)
+  let end = tailRaw.length
+  const tail: string[] = []
+  while (end > 0 && plainRow(tailRaw[end - 1]) === '') {
+    tail.unshift(tailRaw[end - 1])
+    end -= 1
+  }
+  const preview = tailRaw.slice(0, end)
+  if (preview.length <= limit) return rows
+  const keep = Math.max(0, limit - 1)
+  const makeHint = (hidden: number): string => {
+    const row = truncateToWidth(formatHint(hidden), width, '...')
+    return typeof styleHint === 'function' ? styleHint(row, width) : row
+  }
+  if (keep === 0) return [...header, makeHint(preview.length), ...tail]
+  return [...header, ...preview.slice(0, keep), makeHint(preview.length - keep), ...tail]
+}
+
+/**
+ * grep / find / ls 的折叠/展开态裁剪（纯函数）：`rows` 来自 pi `renderResult` 的渲染结果
+ *（首部空行、最多 15/20 行或展开后的全部内容、可选的 pi 提示行、尾部可选告警行 `[Truncated: …]`）。
  * 预算与 write 相同；告警行属于状态信息，原样保留在预览之后。
- *   · 内容 ≤ 2 个视觉行 → 原样返回
- *   · 超出 → 首部空行 + 第 1 个内容视觉行 + 提示（hidden = 总逻辑行 − 1）+ 告警行
- *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 2 个视觉行，不编造 `(0 more lines)`
+ *   · 内容 ≤ maxRows 个视觉行 → 原样返回
+ *   · 超出 → 首部空行 + 前 `maxRows-1` 个内容视觉行 + 提示（hidden = 总逻辑行 − 保留行数）+ 告警行
+ *   · 单行超长（总逻辑行 ≤ 1）→ 只取前 maxRows 个视觉行，不编造 `(0 more lines)`
  */
 export function capListResultRows(
   rows: string[],
   width: number,
   totalLines: number,
   formatHint: (hidden: number) => string,
+  maxRows: number = MAX_PREVIEW_ROWS,
 ): string[] {
   if (!Array.isArray(rows) || rows.length === 0 || totalLines <= 0) return rows
+  const limit = Math.max(1, Math.floor(maxRows))
   let warnStart = -1
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     if (plainRow(rows[i]).startsWith('[Truncated: ')) {
@@ -341,11 +506,25 @@ export function capListResultRows(
   let end = body.length
   while (end > start && isExpandHintRow(body[end - 1])) end -= 1
   const content = body.slice(start, end)
-  if (content.length <= MAX_PREVIEW_ROWS) return rows
+  if (content.length <= limit) return rows
   const lead = body.slice(0, start)
-  if (totalLines <= 1) return [...lead, ...content.slice(0, MAX_PREVIEW_ROWS), ...warnings]
-  const hint = truncateToWidth(formatHint(totalLines - 1), width, '...')
-  return [...lead, content[0], hint, ...warnings]
+  if (totalLines <= 1) return [...lead, ...content.slice(0, limit), ...warnings]
+  const keep = Math.max(0, limit - 1)
+  if (keep === 0) return [...lead, truncateToWidth(formatHint(totalLines), width, '...'), ...warnings]
+  const hint = truncateToWidth(formatHint(totalLines - keep), width, '...')
+  return [...lead, ...content.slice(0, keep), hint, ...warnings]
+}
+
+/** 给自绘 `Box`（`edit` 的 self shell）追加的提示行补上同一块绿色/红色底色，避免断块。 */
+function applyRowBackground(theme: any, row: string, width: number, token: string): string {
+  try {
+    if (typeof theme?.bg === 'function') {
+      return theme.bg(token, truncateToWidth(row, width, '...', true))
+    }
+  } catch {
+    /* 主题没有 bg 或 token → 退回原样 */
+  }
+  return row
 }
 
 /**
@@ -357,6 +536,8 @@ export function capListResultRows(
 export class PreviewCap {
   inner: any
   clip: ((rows: string[], width: number) => string[]) | null = null
+  /** 左键 click 回调：推进三态 stage 并让 ToolExecutionComponent 重绘；null = 让点击穿透给 pi。 */
+  cycle: (() => void) | null = null
   private cachedWidth: number | undefined
   private cachedRows: string[] | undefined
 
@@ -384,6 +565,10 @@ export class PreviewCap {
   }
 
   handleMouse(event: any): any {
+    if (this.cycle !== null && isLeftClick(event)) {
+      this.cycle()
+      return { handled: true }
+    }
     return this.inner?.handleMouse?.(event)
   }
 }
@@ -392,21 +577,67 @@ function previewCapOf(context: any): PreviewCap {
   return context?.lastComponent instanceof PreviewCap ? context.lastComponent : new PreviewCap()
 }
 
-function wrapWriteRenderCall(baseRenderCall: any): any {
-  return function renderWriteCallWithPreview(args: any, theme: any, context: any) {
+function wrapShellRenderCall(baseRenderCall: any): any {
+  return function renderShellCallWithStage(args: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const { stage, globalExpanded } = stageStateOf(state, context?.expanded === true)
     const cap = previewCapOf(context)
-    const inner = baseRenderCall(args, theme, { ...context, lastComponent: cap.inner })
+    const inner = baseRenderCall(args, theme, { ...context, state, lastComponent: cap.inner })
     cap.inner = inner
-    if (context?.expanded) {
+    if (stage === 2) {
       cap.clip = null
     } else {
-      const totalLines = writeContentLineCount(args?.content)
-      cap.clip =
-        totalLines > 0
-          ? (rows: string[], width: number) =>
-              capWriteCallRows(rows, width, totalLines, hidden => writePreviewHint(theme, hidden, totalLines))
-          : null
+      const maxRows = stagePreviewRows(stage)
+      cap.clip = (rows: string[], width: number) =>
+        capShellCallRows(rows, width, maxRows, hidden => listPreviewHint(theme, hidden))
     }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapSimpleRenderCall(baseRenderCall: any): any {
+  return function renderSimpleCallWithStage(args: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const { stage, globalExpanded } = stageStateOf(state, context?.expanded === true)
+    const cap = previewCapOf(context)
+    const inner = baseRenderCall(args, theme, { ...context, state, lastComponent: cap.inner })
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      cap.clip = (rows: string[], width: number) =>
+        capShellCallRows(rows, width, maxRows, hidden => listPreviewHint(theme, hidden))
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapWriteRenderCall(baseRenderCall: any): any {
+  return function renderWriteCallWithPreview(args: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const { stage, globalExpanded } = stageStateOf(state, context?.expanded === true)
+    const cap = previewCapOf(context)
+    const inner = baseRenderCall(args, theme, {
+      ...context,
+      state,
+      expanded: stage > 0 || context?.expanded === true,
+      lastComponent: cap.inner,
+    })
+    cap.inner = inner
+    const totalLines = writeContentLineCount(args?.content)
+    if (stage === 2 || totalLines <= 0) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      cap.clip = (rows: string[], width: number) =>
+        capWriteCallRows(rows, width, totalLines, hidden => writePreviewHint(theme, hidden, totalLines), maxRows)
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
     cap.resetCache()
     return cap
   }
@@ -414,30 +645,193 @@ function wrapWriteRenderCall(baseRenderCall: any): any {
 
 function wrapListRenderResult(baseRenderResult: any): any {
   return function renderListResultWithPreview(result: any, options: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const expandedOption = options?.expanded === true || context?.expanded === true
+    const { stage, globalExpanded } = stageStateOf(state, expandedOption)
     const cap = previewCapOf(context)
-    const inner = baseRenderResult(result, options, theme, { ...context, lastComponent: cap.inner })
+    const expandedForBase = stage > 0 || expandedOption
+    const inner = baseRenderResult(
+      result,
+      { ...options, expanded: expandedForBase },
+      theme,
+      { ...context, state, expanded: expandedForBase, lastComponent: cap.inner },
+    )
     cap.inner = inner
-    if (options?.expanded) {
+    if (stage === 2) {
       cap.clip = null
     } else {
       const output = shellTextOutput(result, context?.showImages ?? true).trim()
       const totalLines = output === '' ? 0 : output.split('\n').length
+      const maxRows = stagePreviewRows(stage)
       cap.clip =
         totalLines > 0
-          ? (rows: string[], width: number) => capListResultRows(rows, width, totalLines, hidden => listPreviewHint(theme, hidden))
+          ? (rows: string[], width: number) =>
+              capListResultRows(rows, width, totalLines, hidden => listPreviewHint(theme, hidden), maxRows)
           : null
     }
+    cap.cycle = makeCycle(state, context, globalExpanded)
     cap.resetCache()
     return cap
   }
 }
 
+/** `write` 的 `renderResult`（错误文本）等无标题结果：支持点击循环与三态行上限。 */
+function wrapPlainResultRenderer(baseRenderResult: any): any {
+  return function renderPlainResultWithStage(result: any, options: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const expandedOption = options?.expanded === true || context?.expanded === true
+    const { stage, globalExpanded } = stageStateOf(state, expandedOption)
+    const cap = previewCapOf(context)
+    const inner = baseRenderResult(result, options, theme, { ...context, state, lastComponent: cap.inner })
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      cap.clip = (rows: string[], width: number) =>
+        capPlainRows(rows, width, maxRows, hidden => listPreviewHint(theme, hidden))
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapReadRenderCall(baseRenderCall: any): any {
+  return function renderReadCallWithStage(rawArgs: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const { stage, globalExpanded } = stageStateOf(state, context?.expanded === true)
+    const cap = previewCapOf(context)
+    const expandedForBase = stage > 0 || context?.expanded === true
+    const inner = baseRenderCall(rawArgs, theme, {
+      ...context,
+      state,
+      expanded: expandedForBase,
+      lastComponent: cap.inner,
+    })
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      cap.clip = (rows: string[], width: number) =>
+        capShellCallRows(rows, width, maxRows, hidden => listPreviewHint(theme, hidden))
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapReadRenderResult(baseRenderResult: any): any {
+  return function renderReadResultWithStage(result: any, options: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const expandedOption = options?.expanded === true || context?.expanded === true
+    const { stage, globalExpanded } = stageStateOf(state, expandedOption)
+    const cap = previewCapOf(context)
+    const expandedForBase = stage > 0 || expandedOption
+    const inner = baseRenderResult(
+      result,
+      { ...options, expanded: expandedForBase },
+      theme,
+      { ...context, state, expanded: expandedForBase, lastComponent: cap.inner },
+    )
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else if (stage === 1) {
+      const totalLines = plainTextLineCount(shellTextOutput(result, context?.showImages ?? true))
+      cap.clip =
+        totalLines > 0
+          ? (rows: string[], width: number) =>
+              capListResultRows(
+                rows,
+                width,
+                totalLines,
+                hidden => listPreviewHint(theme, hidden),
+                EXPANDED_PREVIEW_ROWS,
+              )
+          : null
+    } else {
+      cap.clip = null
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function editBackgroundToken(context: any): string {
+  if (context?.isPartial) return 'toolPendingBg'
+  if (context?.isError) return 'toolErrorBg'
+  return 'toolSuccessBg'
+}
+
+function wrapEditRenderCall(baseRenderCall: any): any {
+  return function renderEditCallWithStage(args: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const { stage, globalExpanded } = stageStateOf(state, context?.expanded === true)
+    const cap = previewCapOf(context)
+    const inner = baseRenderCall(args, theme, { ...context, state, lastComponent: cap.inner })
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      const token = editBackgroundToken(context)
+      cap.clip = (rows: string[], width: number) =>
+        capHeaderPreviewRows(
+          rows,
+          width,
+          maxRows,
+          hidden => listPreviewHint(theme, hidden),
+          (row, w) => applyRowBackground(theme, row, w, token),
+        )
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapEditRenderResult(baseRenderResult: any): any {
+  return function renderEditResultWithStage(result: any, options: any, theme: any, context: any) {
+    const state = stateOf(context)
+    const expandedOption = options?.expanded === true || context?.expanded === true
+    const { stage, globalExpanded } = stageStateOf(state, expandedOption)
+    const cap = previewCapOf(context)
+    const inner = baseRenderResult(result, options, theme, { ...context, state, lastComponent: cap.inner })
+    cap.inner = inner
+    if (stage === 2) {
+      cap.clip = null
+    } else {
+      const maxRows = stagePreviewRows(stage)
+      const token = editBackgroundToken(context)
+      cap.clip = (rows: string[], width: number) =>
+        capHeaderPreviewRows(
+          rows,
+          width,
+          maxRows,
+          hidden => listPreviewHint(theme, hidden),
+          (row, w) => applyRowBackground(theme, row, w, token),
+        )
+    }
+    cap.cycle = makeCycle(state, context, globalExpanded)
+    cap.resetCache()
+    return cap
+  }
+}
+
+function wrapSlot(base: any, slot: 'renderCall' | 'renderResult', wrapper: (fn: any) => any): any {
+  return typeof base?.[slot] === 'function' ? wrapper(base[slot]) : undefined
+}
+
 /**
  * 扩展入口：注册 resolver。所有工具先经 `next()` 取 pi 内置渲染器（只调一次），再按工具名决定：
- *   · `bash` / `powershell` → 换 `renderResult`（shell 输出预览，保留 `renderCall` 与计时起点）
- *   · `write` → 换 `renderCall`（文件内容预览套 `PreviewCap`，`renderResult` 保留 pi 错误输出）
- *   · `grep` / `find` / `ls` → 换 `renderResult`（结果预览套 `PreviewCap`，`renderCall` 保留）
- *   · 其它（`read` / `edit` / MCP / 未注册工具）→ 原样返回 `next()` 的结果（同一引用）
+ *   · `bash` / `powershell` → 包装 `renderCall`（多行命令三态折叠）+ 换 `renderResult`（shell 输出三态）
+ *   · `write` / `grep` / `find` / `ls` / `read` / `edit` → 包装 `renderCall` 与 `renderResult`，
+ *     套 `PreviewCap` 三态裁剪与点击循环（内层仍是 pi 原 renderer）
+ *   · MCP / 未注册工具 → 原样返回 `next()` 的结果（同一引用）
  * API 不在时静默跳过，绝不让 pi 起不来。
  */
 export default function superpiTuiOutput(pi: any): void {
@@ -447,13 +841,28 @@ export default function superpiTuiOutput(pi: any): void {
       const base = next()
       if (!base) return base
       if (toolName === 'bash' || toolName === 'powershell') {
-        return { ...base, renderResult: renderShellResult }
+        const renderCall = wrapSlot(base, 'renderCall', wrapShellRenderCall)
+        return { ...base, ...(renderCall ? { renderCall } : {}), renderResult: renderShellResult }
       }
-      if (toolName === 'write' && typeof base.renderCall === 'function') {
-        return { ...base, renderCall: wrapWriteRenderCall(base.renderCall) }
+      if (toolName === 'write') {
+        const renderCall = wrapSlot(base, 'renderCall', wrapWriteRenderCall)
+        const renderResult = wrapSlot(base, 'renderResult', wrapPlainResultRenderer)
+        return { ...base, ...(renderCall ? { renderCall } : {}), ...(renderResult ? { renderResult } : {}) }
       }
-      if ((toolName === 'grep' || toolName === 'find' || toolName === 'ls') && typeof base.renderResult === 'function') {
-        return { ...base, renderResult: wrapListRenderResult(base.renderResult) }
+      if (toolName === 'grep' || toolName === 'find' || toolName === 'ls') {
+        const renderCall = wrapSlot(base, 'renderCall', wrapSimpleRenderCall)
+        const renderResult = wrapSlot(base, 'renderResult', wrapListRenderResult)
+        return { ...base, ...(renderCall ? { renderCall } : {}), ...(renderResult ? { renderResult } : {}) }
+      }
+      if (toolName === 'read') {
+        const renderCall = wrapSlot(base, 'renderCall', wrapReadRenderCall)
+        const renderResult = wrapSlot(base, 'renderResult', wrapReadRenderResult)
+        return { ...base, ...(renderCall ? { renderCall } : {}), ...(renderResult ? { renderResult } : {}) }
+      }
+      if (toolName === 'edit') {
+        const renderCall = wrapSlot(base, 'renderCall', wrapEditRenderCall)
+        const renderResult = wrapSlot(base, 'renderResult', wrapEditRenderResult)
+        return { ...base, ...(renderCall ? { renderCall } : {}), ...(renderResult ? { renderResult } : {}) }
       }
       return base
     })

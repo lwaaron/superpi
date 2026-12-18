@@ -61,7 +61,7 @@
 import * as piPublicApi from '@earendil-works/pi-coding-agent'
 import { CustomEditor } from '@earendil-works/pi-coding-agent'
 import { getNativeClipboard, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -377,9 +377,13 @@ export function workingLabel(now = Date.now(), detailed = true): string {
 
 /* ------------------------------------------------------------------ 入口 */
 
-/** 输入框右下角的两个入口。文案全小写（用户 2026-11-17 明确要求 home 小写）。 */
+/**
+ * 输入框右下角的入口（0.73.0 起三个）。
+ * `New session` 位于 `home` 左侧（用户 2026-12-18 明确文案与大小写）；`home` 仍全小写。
+ */
 export const EDITOR_ACTIONS = [
   { id: 'settings', label: 'settings' },
+  { id: 'new-session', label: 'New session' },
   { id: 'home', label: 'home' },
 ] as const
 
@@ -405,8 +409,155 @@ export const SETTINGS_COMMANDS = [
   { label: 'modalities', command: '/superpi-modalities', source: 'superpi' },
 ] as const
 
-/** home = 回到刚启动时的界面 —— pi 里唯一对应的动作是 `/new`（起一棵新会话树）。 */
-export const HOME_COMMAND = '/new'
+/**
+ * `New session` 按钮的环境变量与启动器（0.73.0）。
+ *
+ * 为什么不是 `/new`：用户 2026-12-18 明确区分了两个入口 —— `home` 回到项目列表，
+ * `New session` 在**当前目录下新起一个会话窗口**（独立进程、独立终端窗口，不打断当前会话）。
+ * 扩展被安装在 `<agentDir>/extensions/`，不知道仓库位置，所以由 `src/superpi-cli.mjs`
+ * 启动时注入 `SUPERPI_PLUGIN_ROOT`（唯一知道 `pluginRoot` 的地方），这里拼出既有启动器
+ * `tools/launch-both.ps1 -NoWeb -Resume new -WorkDir <cwd>` —— 终端选择（便携 WT / wt /
+ * conhost）、运行时解析、扩展同步全部复用启动器这一份真源。
+ */
+export const NEW_SESSION_ENV = 'SUPERPI_PLUGIN_ROOT'
+
+/** 构造 `New session` 的启动参数；缺 `pluginRoot` / `cwd` 或非 Windows 返回 null。 */
+export function buildNewSessionLaunch(options: {
+  pluginRoot?: string
+  cwd?: string
+  platform?: string
+} = {}): { script: string; args: string[] } | null {
+  const pluginRoot = options.pluginRoot
+  const cwd = options.cwd
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32') return null
+  if (typeof pluginRoot !== 'string' || pluginRoot === '') return null
+  if (typeof cwd !== 'string' || cwd === '') return null
+  const script = path.join(pluginRoot, 'tools', 'launch-both.ps1')
+  return {
+    script,
+    args: [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      script,
+      '-NoWeb',
+      '-Resume',
+      'new',
+      '-WorkDir',
+      cwd,
+    ],
+  }
+}
+
+/** 解析 Windows 上的脚本宿主：优先 PATH 里的 pwsh.exe，退化到系统自带 Windows PowerShell。 */
+export function resolvePowerShellExecutable(env: Record<string, string | undefined> = process.env): string {
+  const candidates: string[] = []
+  const explicit = env.SUPERPI_PWSH
+  if (typeof explicit === 'string' && explicit !== '') candidates.push(explicit)
+  const pathVar = env.PATH ?? env.Path ?? env.path ?? ''
+  for (const dir of String(pathVar).split(path.delimiter)) {
+    if (dir !== '') candidates.push(path.join(dir, 'pwsh.exe'))
+  }
+  const systemRoot = env.SystemRoot ?? env.windir ?? env.WINDIR ?? 'C:\\Windows'
+  const fallback = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  candidates.push(fallback)
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate
+    } catch {
+      /* 继续找下一个 */
+    }
+  }
+  return fallback
+}
+
+/**
+ * 以隐藏宿主进程（windowsHide + stdio ignore + unref，不设 detached）异步启动 `New session`
+ * 启动器；启动器自己会打开真实控制台窗口。
+ * 不阻塞 UI、不修改当前会话。返回 `{ ok: false, message }` 时由调用方 `ui.notify` 报错。
+ */
+export function launchNewSessionWindow(options: {
+  cwd?: string
+  env?: Record<string, string | undefined>
+  platform?: string
+  spawnImpl?: typeof spawn
+  shellExe?: string
+  onError?: (error: unknown) => void
+} = {}): { ok: true; pid: number } | { ok: false; message: string } {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const cwd = typeof options.cwd === 'string' && options.cwd !== '' ? options.cwd : process.cwd()
+  const launch = buildNewSessionLaunch({ pluginRoot: env[NEW_SESSION_ENV], cwd, platform })
+  if (!launch) {
+    if (platform !== 'win32') return { ok: false, message: 'New session 目前只支持 Windows 控制台窗口' }
+    if (typeof env[NEW_SESSION_ENV] !== 'string' || env[NEW_SESSION_ENV] === '') {
+      return { ok: false, message: '无法定位 SuperPi 启动器（SUPERPI_PLUGIN_ROOT 未设置），请通过 SuperPi 启动入口打开窗口' }
+    }
+    return { ok: false, message: 'New session 参数不完整' }
+  }
+  try {
+    const spawnImpl = options.spawnImpl ?? spawn
+    const shellExe = options.shellExe ?? resolvePowerShellExecutable(env)
+    const child: any = spawnImpl(shellExe, launch.args, {
+      cwd,
+      env: env as NodeJS.ProcessEnv,
+      // 不设 detached：Windows 下 Node 的 `detached: true` 会让 pwsh 子进程在无控制台
+      // 状态下启动失败（实测探针 4 秒后落盘文件不存在）；`windowsHide + stdio ignore + unref`
+      // 已足够异步、不阻塞当前 TUI，启动器自己再开真实控制台窗口。
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    child?.on?.('error', (error: unknown) => {
+      try {
+        options.onError?.(error)
+      } catch {
+        /* 回调失败不影响子进程错误已消费 */
+      }
+    })
+    child?.unref?.()
+    return { ok: true, pid: typeof child?.pid === 'number' ? child.pid : 0 }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * footer / 编辑器入口动作的纯分发（可注入依赖，供门禁逐条断言）：
+ *  - `project` / `switch` / `home` → `runProjectSwitch`（项目列表页面，不再提交 `/new`）
+ *  - `settings` → `toggleMenu`
+ *  - `new-session` → `launchNewSession`（当前目录新开会话窗口）
+ *  - `model` / `thinking` → 提交 pi 自己的 `/model` `/thinking`
+ */
+export function dispatchFooterEntry(
+  kind: string,
+  ctx: any,
+  deps: {
+    toggleMenu?: () => void
+    submit?: (command: string) => void
+    runProjectSwitch?: () => void
+    launchNewSession?: () => void
+  } = {},
+): boolean {
+  if (kind === 'project' || kind === 'switch' || kind === 'home') {
+    deps.runProjectSwitch?.()
+    return true
+  }
+  if (kind === 'settings') {
+    deps.toggleMenu?.()
+    return true
+  }
+  if (kind === 'new-session') {
+    deps.launchNewSession?.()
+    return true
+  }
+  if (kind === 'model' || kind === 'thinking') {
+    deps.submit?.(kind === 'model' ? '/model' : '/thinking')
+    return true
+  }
+  return false
+}
 
 /**
  * 项目名：`<cwd 缩成 ~> (branch)`。
@@ -431,7 +582,7 @@ export function projectLabel(cwd: string, branch: string | null, home?: string):
 }
 
 /**
- * 当前悬停的可点元素 id（``settings`` / ``home`` / ``switch``）。
+ * 当前悬停的可点元素 id（``settings`` / ``new-session`` / ``home`` / ``switch``）。
  *
  * 模块级：鼠标事件落到的是**编辑器实例**，而框外那几行（项目行 + 入口）由
  * footer 画 —— 两边必须是同一份悬停状态，否则鼠标移上去 footer 不知道要变亮。
@@ -940,15 +1091,17 @@ export class SuperPiEditor extends CustomEditor {
     const color = STATUS_RGB[phase] ?? STATUS_RGB.idle
     // 0.14.2：图标本身已是双宽（月相 emoji 实测 visibleWidth=2），自带呼吸区，
     // 不再额外加两侧空格 —— 那会把它推得太远、看着像孤立符号。
-    const icon = sgrFg(color) + statusIcon(phase) + SGR_RESET
+    // 0.73.0：图标与文案**共用同一个 SGR 段**（一个前导色码 + 一次复位），
+    // 成功/警告/异常改用单列文本字形（✓ / ✕），不再被表情字体抢色或撑歪框线。
+    const icon = statusIcon(phase)
     // 0.14.1：主文案带上「当前工具 + 它自设的上限」，让合法长等待可见。
     // 实测一轮累计 2028s、单命令 371~494s，界面只涨秒数时用户会判定成卡死。
-    const full = icon + sgrFg(color) + ' ' + workingLabel() + SGR_RESET
+    const full = sgrFg(color) + icon + ' ' + workingLabel() + SGR_RESET
     // 退化档：只留 Working 与累计时长（去掉工具段）—— 工具名比累计值次要，
     // 但"正在跑什么"仍要尽量保留，所以它排在图标档之前。
     // 收尾警告也有短版，保留勾号和「本轮已结束」。
-    const short = icon + sgrFg(color) + ' ' + workingLabel(Date.now(), false) + SGR_RESET
-    const compact = icon
+    const short = sgrFg(color) + icon + ' ' + workingLabel(Date.now(), false) + SGR_RESET
+    const compact = sgrFg(color) + icon + SGR_RESET
     // 窄面板上依次退让：完整三段 → 去掉工具段 → 只剩图标 → 只画横线。
     let chosen = ''
     if (widthOfVisible(full) + 5 <= inner) chosen = full
@@ -1096,10 +1249,6 @@ export class SuperPiEditor extends CustomEditor {
       this.toggleMenu()
       return
     }
-    if (hit.kind === 'action' && hit.id === 'home') {
-      this.runCommand(HOME_COMMAND)
-      return
-    }
     if (hit.kind === 'command' && hit.command) {
       this.closeMenu()
       this.runCommand(hit.command)
@@ -1228,9 +1377,12 @@ export function statusIcon(phase: RunPhase, at = Date.now()): string {
     }
     case 'success':
     case 'warning':
-      return '✔'
+      // 0.73.0：U+2713 单列文本字形 —— U+2714 `✔` 的 `\p{Emoji}=true`，Windows 终端会用
+      // 表情字体渲染成紫色双宽字形，既盖掉 SGR 颜色又把框线挤歪（用户截图红框）。
+      return '✓'
     case 'error':
-      return '✖'
+      // U+2715 同理替换掉 U+2716 `✖`（emoji 属性），与 ✓ 组成同风格的单列文本字形。
+      return '✕'
     default:
       return '○'
   }
@@ -2028,7 +2180,7 @@ function writeViaPowerShell(text: string): Promise<boolean> {
  *   - `• max` 那一段 → `/thinking`（pi 自己的推理档位选择器）
  * 鼠标移入时同样变亮 + 下划线（与输入框右下角的入口同一套反馈）。
  */
-export type FooterHitKind = 'project' | 'settings' | 'home' | 'model' | 'thinking' | 'continue'
+export type FooterHitKind = 'project' | 'settings' | 'new-session' | 'home' | 'model' | 'thinking' | 'continue'
 export type FooterHit = { kind: FooterHitKind; x: number; y: number; width: number }
 
 /**
@@ -2689,11 +2841,86 @@ export function ensureProjectSession(SessionManager: any, cwd: string): string {
 }
 
 /**
- * 「回到项目选择」：列出别的项目，选一个就在那里开新会话。
+ * 项目选择列表第一项（用户 2026-12-18 追加）：选择一个新的文件夹作为项目。
+ * 文案按用户原文保留中英文；它永远排在项目列表第一项（当前项目紧随其后），
+ * 打开列表时按 ↑ 即可停在它上面，回车后输入绝对路径。
+ */
+export const NEW_FOLDER_PROJECT_LABEL = '选择新的文件夹 / Select a new folder as the project'
+
+/**
+ * 校验用户输入的新项目文件夹路径：必须是绝对路径、存在且是目录。
+ * 允许粘贴时带成对引号（资源管理器「复制为路径」带引号）；返回规范化后的绝对路径。
+ */
+export function validateNewProjectFolder(raw: unknown): { ok: true; path: string } | { ok: false; message: string } {
+  if (typeof raw !== 'string') return { ok: false, message: '请输入文件夹的绝对路径' }
+  let value = raw.trim()
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim()
+  }
+  if (value === '') return { ok: false, message: '请输入文件夹的绝对路径' }
+  if (!path.isAbsolute(value)) {
+    return { ok: false, message: '请输入文件夹的绝对路径（例如 D:\\my_projects\\new-folder）' }
+  }
+  const resolved = path.resolve(value)
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(resolved)
+  } catch {
+    return { ok: false, message: '文件夹不存在：' + resolved }
+  }
+  if (!stat.isDirectory()) return { ok: false, message: '不是文件夹：' + resolved }
+  return { ok: true, path: resolved }
+}
+
+/**
+ * 输入新项目文件夹 → 校验 → 在该文件夹开新会话（与项目列表选中走同一条
+ * `ensureProjectSession` + `ctx.switchSession` 路径）。路径无效时提示并重新输入，
+ * 直到用户取消（Esc → undefined）或输入合法目录。
+ */
+async function switchToNewFolderVia(
+  ctx: any,
+  SessionManager: any,
+  currentCwd: string,
+): Promise<{ switched: boolean; cwd?: string; message?: string }> {
+  if (typeof ctx?.ui?.input !== 'function') {
+    return { switched: false, message: '当前界面不支持输入文件夹路径' }
+  }
+  const currentKey = pathComparisonKey(currentCwd)
+  while (true) {
+    const raw = await ctx.ui.input(
+      '选择新的文件夹：输入文件夹的绝对路径（例如 D:\\my_projects\\new-folder）',
+      '输入文件夹的绝对路径',
+    )
+    if (typeof raw !== 'string') return { switched: false }
+    const checked = validateNewProjectFolder(raw)
+    if (!checked.ok) {
+      try {
+        ctx?.ui?.notify?.(checked.message, 'error')
+      } catch {
+        /* 通知失败不影响重新输入 */
+      }
+      continue
+    }
+    if (currentKey !== '' && pathComparisonKey(checked.path) === currentKey) {
+      return { switched: false, message: '已经在 ' + checked.path + ' 了' }
+    }
+    const file = ensureProjectSession(SessionManager, checked.path)
+    if (file === '') return { switched: false, message: '无法在该文件夹创建会话文件：' + checked.path }
+    await ctx.switchSession(file)
+    return { switched: true, cwd: checked.path }
+  }
+}
+
+/**
+ * 「回到项目选择」：第一项固定是「选择新的文件夹 / Select a new folder as the project」，
+ * 其后列出已有项目（当前项目置顶）；选已有项目或输入新文件夹路径，都在那里开新会话。
  *
  * pi 的 TUI **没有**项目选择页（`/resume` 只有 Current Folder 与 All 两种 scope，
- * All 还是平铺的会话列表），cwd 又是进程启动时定死的。这里用 pi 自己的三样
- * 公开能力拼出来：`SessionManager.listAll()` 枚举 → `ctx.ui.select()` 选 →
+ * All 还是平铺的会话列表），cwd 又是进程启动时定死的。这里用 pi 自己的公开能力拼出来：
+ * `SessionManager.listAll()` 枚举 → `ctx.ui.select()` 选（新文件夹走 `ctx.ui.input()`）→
  * `ctx.switchSession()` 换（官方唯一改 cwd 的入口）。不碰 node_modules、不打补丁。
  */
 export async function switchProjectVia(
@@ -2712,16 +2939,21 @@ export async function switchProjectVia(
     }
     const sessions = await SessionManager.listAll()
     const projects = groupProjects(sessions, currentCwd)
-    if (projects.length === 0) return { switched: false, message: '还没有项目。在项目目录中启动 ' + BRAND_NAME + ' 后即可在这里切换。' }
     const currentKey = pathComparisonKey(currentCwd)
-    const labels = projects.map(project => {
+    const projectLabels = projects.map(project => {
       const mark = project.key === currentKey ? '● ' : '○ '
       const temp = project.isTemporary ? '  [临时]' : ''
       return mark + project.displayPath + '   ' + project.sessionCount + ' 个会话' + temp
     })
+    // 新文件夹选项永远第一项（用户 2026-12-18 明确）；列表初始光标在首项，按 ↑ 即可选它。
+    const labels = [NEW_FOLDER_PROJECT_LABEL, ...projectLabels]
     const choice = await ctx?.ui?.select?.('回到项目选择（选中即在那个项目开新会话）', labels)
     if (typeof choice !== 'string' || choice === '') return { switched: false }
-    const target = projects[labels.indexOf(choice)]
+    if (choice === NEW_FOLDER_PROJECT_LABEL) {
+      return await switchToNewFolderVia(ctx, SessionManager, currentCwd)
+    }
+    const projectIndex = projectLabels.indexOf(choice)
+    const target = projectIndex >= 0 ? projects[projectIndex] : undefined
     if (!target) return { switched: false }
     if (target.key === currentKey) return { switched: false, message: '已经在 ' + target.cwd + ' 了' }
     const file = ensureProjectSession(SessionManager, target.cwd)
@@ -2759,6 +2991,30 @@ export default function superpiEditor(pi: any): void {
     })
   }
 
+  const submitCommand = (ctx: any, command: string) => {
+    const submit = (liveEditor as any)?.onSubmit
+    if (typeof submit === 'function') {
+      void submit(command)
+      return
+    }
+    ctx?.ui?.setEditorText?.(command)
+  }
+
+  const launchNewSession = (ctx: any) => {
+    let cwd = ''
+    try {
+      cwd = String(ctx?.sessionManager?.getCwd?.() ?? '')
+    } catch {
+      cwd = ''
+    }
+    if (cwd === '') cwd = process.cwd()
+    const result = launchNewSessionWindow({
+      cwd,
+      onError: error => ctx?.ui?.notify?.('新开会话窗口失败：' + (error instanceof Error ? error.message : String(error)), 'error'),
+    })
+    if (!result.ok) ctx?.ui?.notify?.(result.message, 'error')
+  }
+
   const onFooterAction = (ctx: any, kind: string) => {
     if (kind === 'continue') {
       if (runState.verdict === null || runState.phase !== 'error' || !ctx.isIdle()) return
@@ -2772,35 +3028,12 @@ export default function superpiEditor(pi: any): void {
       }
       return
     }
-    if (kind === 'project' || kind === 'switch') {
-      runProjectSwitch(ctx)
-      return
-    }
-    if (kind === 'settings') {
-      liveEditor?.toggleMenu()
-      return
-    }
-    if (kind === 'home') {
-      // 与编辑器里点 home 同一条路径：交给 pi 的 onSubmit（= 用户敲完回车）。
-      const submit = (liveEditor as any)?.onSubmit
-      if (typeof submit === 'function') {
-        void submit(HOME_COMMAND)
-        return
-      }
-      ctx?.ui?.setEditorText?.(HOME_COMMAND)
-      return
-    }
-    if (kind === 'model' || kind === 'thinking') {
-      // pi footer 上的模型名 / 档位：直接把 pi 自己的斜杠命令走 onSubmit。
-      const command = kind === 'model' ? '/model' : '/thinking'
-      const submit = (liveEditor as any)?.onSubmit
-      if (typeof submit === 'function') {
-        void submit(command)
-        return
-      }
-      ctx?.ui?.setEditorText?.(command)
-      return
-    }
+    dispatchFooterEntry(kind, ctx, {
+      toggleMenu: () => liveEditor?.toggleMenu(),
+      submit: command => submitCommand(ctx, command),
+      runProjectSwitch: () => runProjectSwitch(ctx),
+      launchNewSession: () => launchNewSession(ctx),
+    })
   }
 
   const installFooter = (ctx: any) => {

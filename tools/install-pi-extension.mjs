@@ -239,8 +239,8 @@ function report(state) {
   line('SuperPi 运行时', state.piFound ? `${state.piVersion || '(版本未知)'}` : '未找到（扩展仍可安装）')
   process.stdout.write('\n生效方式：重新打开 SuperPi 命令行，或执行 /reload\n')
   process.stdout.write(
-    '外观：四边闭合、框线 80% 白 · Working 按状态变色（正常白 / 成功绿 / 出错红） · 粘贴路径带浅灰底 · ' +
-    'footer：项目名 (分支) ⇄ + settings / home 同行（鼠标移入变亮，点了就执行）\n',
+    '外观：四边闭合、框线 80% 白 · Working 按状态变色（正常白 / 成功绿 / 出错红，✓/✕ 与文案同色） · 粘贴路径带浅灰底 · ' +
+    'footer：项目名 (分支) ⇄ + settings / New session / home 同行（home 回项目列表，New session 在当前目录新开窗口）\n',
   )
   process.stdout.write(
     '键位：Ctrl+A 全选 · Shift+方向扩选 · Ctrl+C 复制（不清空）· Ctrl+X 剪切 · Backspace/Delete 删选区 · Ctrl+V 粘贴文件路径\n' +

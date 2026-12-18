@@ -29,6 +29,13 @@ if (runtime.cliPath === '') {
    * undefined，整块通知（含 `Changelog:` 行）不再出现。显式非空值保持原样。
    */
   if (!process.env.PI_SKIP_VERSION_CHECK) process.env.PI_SKIP_VERSION_CHECK = '1'
+  /**
+   * 插件根目录（0.73.0）：命令行窗口里的 `New session` 按钮要新开一个同目录的
+   * SuperPi 会话窗口，而安装到 `<agentDir>/extensions/` 的扩展自身不知道仓库位置。
+   * 启动入口是唯一知道 `pluginRoot` 的地方，所以在加载 pi 之前写进环境，由扩展读取
+   * 后拼出 `tools/launch-both.ps1 -NoWeb -Resume new -WorkDir <cwd>`。显式非空值保留。
+   */
+  if (!process.env.SUPERPI_PLUGIN_ROOT) process.env.SUPERPI_PLUGIN_ROOT = pluginRoot
 
   // The Windows launcher uses this when the caller explicitly skips installation.
   const skipSync = process.argv[2] === '--superpi-skip-extension-sync'
